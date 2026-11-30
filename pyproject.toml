@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bone-snap"
+version = "0.1.0"
+description = "Pure-CS Python library and WASM-powered 3D studio for automatic skeletal animation retargeting across .glb models."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "bone-snap contributors" }]
+keywords = ["gltf", "glb", "animation", "retargeting", "3d", "kinematics", "skeleton", "pyodide"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+]
+dependencies = [
+    "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "scipy>=1.11.0",
+]
+
+[project.scripts]
+bone-snap = "bone_snap.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
