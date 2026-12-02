@@ -186,11 +186,22 @@ class Skeleton:
     height_m: float
     leg_length_m: float
     ibm_mismatch_max_deg: float
+    skin_indices: list[int] = field(default_factory=list)
+    mesh_node_indices: list[int] = field(default_factory=list)
+    canonical_frame_rotation: np.ndarray = field(
+        default_factory=lambda: np.eye(3, dtype=np.float64)
+    )
+    is_skinless: bool = False
+    has_negative_scale: bool = False
     joint_by_node: dict[int, JointNode] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         if not self.joint_by_node:
             self.joint_by_node = {j.node_index: j for j in self.joints}
+        if not self.skin_indices and self.skin_index is not None:
+            self.skin_indices = [self.skin_index]
+        if not self.mesh_node_indices and self.mesh_node_index is not None:
+            self.mesh_node_indices = [self.mesh_node_index]
 
 
 @dataclass
@@ -236,8 +247,11 @@ class SceneInspection:
         return {
             "jointCount": len(self.skeleton.joints),
             "rootJointIndex": self.skeleton.root_joint_index,
+            "skinCount": len(self.skeleton.skin_indices),
+            "isSkinless": self.skeleton.is_skinless,
             "armatureScale": float(self.skeleton.armature_scale),
             "hasNonUniformScale": self.skeleton.has_non_uniform_scale,
+            "hasNegativeScale": self.skeleton.has_negative_scale,
             "upAxis": self.skeleton.up_axis,
             "forwardAxis": self.skeleton.forward_axis,
             "heightM": float(self.skeleton.height_m),
@@ -306,6 +320,7 @@ class MappingPlan:
     overall_confidence: float
     requires_manual_review: bool
     review_reasons: list[str] = field(default_factory=list)
+    source_name_to_node: dict[str, int] = field(default_factory=dict, repr=False)
 
     def override(self, target_bone: str | int, source_bone: str | int | None) -> MappingPlan:
         """Apply a manual override from target bone (name or node index) to source bone."""
@@ -316,6 +331,7 @@ class MappingPlan:
             entry.strategy = "manual"
             entry.confidence = 1.0
             entry.rationale = "Cleared manually"
+            self._refresh_unmapped_lists()
             return self
 
         if isinstance(source_bone, int):
@@ -323,20 +339,42 @@ class MappingPlan:
                 (c for c in entry.candidates if c.source_node_index == source_bone),
                 None,
             )
+            by_idx = {idx: name for name, idx in self.source_name_to_node.items()}
+            if self.source_name_to_node and source_bone not in by_idx:
+                raise KeyError(f"Source node index not found in MappingPlan: {source_bone!r}")
             entry.source_node_index = source_bone
-            entry.source_name = matched_cand.source_name if matched_cand else f"node_{source_bone}"
+            entry.source_name = (
+                by_idx[source_bone]
+                if source_bone in by_idx
+                else (matched_cand.source_name if matched_cand else f"node_{source_bone}")
+            )
         else:
+            if self.source_name_to_node and source_bone not in self.source_name_to_node:
+                raise KeyError(f"Source bone not found in MappingPlan: {source_bone!r}")
             matched_cand = next(
                 (c for c in entry.candidates if c.source_name == source_bone),
                 None,
             )
-            entry.source_node_index = matched_cand.source_node_index if matched_cand else -1
+            entry.source_node_index = (
+                self.source_name_to_node[source_bone]
+                if source_bone in self.source_name_to_node
+                else (matched_cand.source_node_index if matched_cand else None)
+            )
             entry.source_name = source_bone
 
         entry.strategy = "manual"
         entry.confidence = 1.0
         entry.rationale = "Overridden manually"
+        self._refresh_unmapped_lists()
         return self
+
+    def _refresh_unmapped_lists(self) -> None:
+        self.unmapped_target_nodes = [e.target_name for e in self.entries if e.source_name is None]
+        if self.source_name_to_node:
+            mapped_sources = {e.source_name for e in self.entries if e.source_name is not None}
+            self.unmapped_source_nodes = [
+                name for name in self.source_name_to_node if name not in mapped_sources
+            ]
 
     def _find_target_entry(self, target_bone: str | int) -> BoneMappingEntry:
         for entry in self.entries:
@@ -388,6 +426,7 @@ class MappingPlan:
             [
                 f"    ik_foot_lock={cfg.ik_foot_lock!r},",
                 f"    preserve_root_motion={cfg.preserve_root_motion!r},",
+                f"    root_motion_mode={cfg.root_motion_mode!r},",
                 f"    rest_pose_align={cfg.rest_pose_align!r},",
                 f"    compress_tolerance={cfg.compress_tolerance!r},",
                 ")",
@@ -397,21 +436,38 @@ class MappingPlan:
         return "\n".join(lines)
 
 
+VALID_ROOT_MOTION_MODES = frozenset({"preserve", "in_place", "bake_to_root", "none"})
+
+
 @dataclass
 class RetargetConfig:
     """Solver configuration options for animation retargeting."""
 
     ik_foot_lock: bool = True
     preserve_root_motion: bool = True
+    root_motion_mode: str = "preserve"  # "preserve" | "in_place" | "bake_to_root" | "none"
     rest_pose_align: bool = True
     clavicle_carryover: float = 0.4
     twist_distribution: float = 0.5
     compress_tolerance: float = 1e-4
     confidence_threshold: float = 0.55
     allow_low_confidence: bool = False
+    replace_animations: bool = True
+    bake_dirty_rest_poses: bool = True
     animation_index: int = 0
     animation_name: str | None = None
     target_fps: float | None = None
+
+    def __post_init__(self) -> None:
+        if not self.preserve_root_motion and self.root_motion_mode == "preserve":
+            self.root_motion_mode = "in_place"
+        if self.root_motion_mode not in VALID_ROOT_MOTION_MODES:
+            raise ValueError(
+                f"Invalid root_motion_mode {self.root_motion_mode!r}; "
+                f"expected one of {sorted(VALID_ROOT_MOTION_MODES)}"
+            )
+        if self.target_fps is not None and self.target_fps <= 0:
+            raise ValueError("target_fps must be > 0")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

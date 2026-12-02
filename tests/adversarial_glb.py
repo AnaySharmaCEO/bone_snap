@@ -202,9 +202,15 @@ class RigVariantSpec:
     include_twist_bones: bool = False
     armature_scale: float = 1.0
     z_up_wrapper: bool = False
+    mirrored_x_scale: bool = False
+    facing_yaw_deg: float = 0.0
     scramble_local_axes_seed: int | None = None
     dirty_node_pose_deg: float = 0.0
     include_walk_animation: bool = True
+    skinless: bool = False
+    multi_skin: bool = False
+    use_matrix_nodes: bool = False
+    pack_shared_buffer_view: bool = False
     interpolation: str = "LINEAR"  # "LINEAR" | "CUBICSPLINE" | "STEP"
     quantized_short_rotations: bool = False
     byte_stride_interleave: bool = False
@@ -369,6 +375,45 @@ class _GLBBuilder:
         self.accessors.append(acc)
         return len(self.accessors) - 1
 
+    def add_packed_accessors(
+        self,
+        arrays: list[tuple[np.ndarray, str, int, bool]],
+        *,
+        target: int | None = None,
+    ) -> list[int]:
+        """Pack multiple arrays sequentially inside one shared bufferView using accessor.byteOffset."""
+        chunks: list[bytes] = []
+        offsets: list[int] = []
+        cursor = 0
+        for arr, _, _, _ in arrays:
+            arr_c = np.ascontiguousarray(arr)
+            pad = (4 - (cursor % 4)) % 4
+            if pad:
+                chunks.append(b"\x00" * pad)
+                cursor += pad
+            offsets.append(cursor)
+            raw = arr_c.tobytes()
+            chunks.append(raw)
+            cursor += len(raw)
+
+        bv_idx = self.append_bytes(b"".join(chunks), target=target)
+        out_indices: list[int] = []
+        for (arr, accessor_type, component_type, include_minmax), offset in zip(arrays, offsets):
+            arr_c = np.ascontiguousarray(arr)
+            acc: dict[str, Any] = {
+                "bufferView": bv_idx,
+                "byteOffset": offset,
+                "componentType": component_type,
+                "count": int(arr_c.shape[0]),
+                "type": accessor_type,
+            }
+            if include_minmax:
+                acc["min"] = [float(v) for v in np.atleast_1d(arr_c.min(axis=0))]
+                acc["max"] = [float(v) for v in np.atleast_1d(arr_c.max(axis=0))]
+            self.accessors.append(acc)
+            out_indices.append(len(self.accessors) - 1)
+        return out_indices
+
     def add_sparse_vec3_accessor(self, full_array: np.ndarray) -> int:
         """Encode a VEC3 float32 accessor using a glTF SPARSE override (with zero base)."""
         arr = np.asarray(full_array, dtype=np.float32)
@@ -495,17 +540,19 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
         joint_names = [table[slot] for slot, _, _ in joint_specs]
 
     # World bind positions & rest rotations in canonical metric space
-    world_pos = [pos.copy() for _, _, pos in joint_specs]
-    world_rot = [np.eye(3, dtype=np.float64) for _ in range(n_joints)]
+    yaw_rad = np.deg2rad(spec.facing_yaw_deg)
+    yaw_mat = _quat_to_mat3(_axis_angle_to_quat(np.array([0.0, 1.0, 0.0]), yaw_rad))
+    world_pos = [yaw_mat @ pos.copy() for _, _, pos in joint_specs]
+    world_rot = [yaw_mat.copy() for _ in range(n_joints)]
     if abs(spec.arm_abduction_deg) > 1e-6:
         ang = np.deg2rad(spec.arm_abduction_deg)
         q_l = _axis_angle_to_quat(np.array([0.0, 0.0, 1.0]), -ang)
         q_r = _axis_angle_to_quat(np.array([0.0, 0.0, 1.0]), ang)
         for j, (slot, _, _) in enumerate(joint_specs):
             if slot.startswith("left_") and any(k in slot for k in ("upper_arm", "forearm", "hand")):
-                world_rot[j] = _quat_to_mat3(q_l)
+                world_rot[j] = yaw_mat @ _quat_to_mat3(q_l)
             elif slot.startswith("right_") and any(k in slot for k in ("upper_arm", "forearm", "hand")):
-                world_rot[j] = _quat_to_mat3(q_r)
+                world_rot[j] = yaw_mat @ _quat_to_mat3(q_r)
 
     # Apply random SO(3) local frame scrambling if requested
     if spec.scramble_local_axes_seed is not None:
@@ -515,11 +562,17 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
     else:
         scramble_mats = [np.eye(3, dtype=np.float64) for _ in range(n_joints)]
 
-    # Build node tree: node 0 = Mesh node, node 1 = Optional Wrapper (Armature/Z-up), joints follow
+    # Build node tree: optional Mesh node(s), optional Wrapper (Armature/Z-up/Mirror), then joints
     wrapper_mat = np.eye(4, dtype=np.float64)
     wrapper_trs: dict[str, Any] = {"name": "Armature"}
-    has_wrapper = abs(spec.armature_scale - 1.0) > 1e-9 or spec.z_up_wrapper
-    joint_node_offset = 2 if has_wrapper else 1
+    has_wrapper = (
+        abs(spec.armature_scale - 1.0) > 1e-9
+        or spec.z_up_wrapper
+        or spec.mirrored_x_scale
+    )
+    mesh_node_count = 0 if spec.skinless else (2 if spec.multi_skin else 1)
+    wrapper_node_idx = mesh_node_count
+    joint_node_offset = mesh_node_count + (1 if has_wrapper else 0)
 
     if has_wrapper:
         q_wrap = (
@@ -527,7 +580,8 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
             if spec.z_up_wrapper
             else np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
         )
-        s_wrap = np.full(3, spec.armature_scale, dtype=np.float64)
+        s_x = -spec.armature_scale if spec.mirrored_x_scale else spec.armature_scale
+        s_wrap = np.array([s_x, spec.armature_scale, spec.armature_scale], dtype=np.float64)
         wrapper_mat = _trs_matrix(q=q_wrap, s=s_wrap)
         wrapper_trs["rotation"] = [float(v) for v in q_wrap]
         wrapper_trs["scale"] = [float(v) for v in s_wrap]
@@ -537,18 +591,19 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
 
     # Compute local TRS relative to parent (or wrapper for root joint 0), then
     # reconstruct exact actual world bind matrices via forward kinematics so IBMs
-    # match the glTF 2.0 skinning identity even under 0.01 Armature wrappers.
+    # match the glTF 2.0 skinning identity even under 0.01/mirrored Armature wrappers.
     local_bind_trs: list[tuple[np.ndarray, np.ndarray]] = []
     children_map: dict[int, list[int]] = {j: [] for j in range(n_joints)}
-    q_wrap_mat = wrapper_mat[:3, :3] / spec.armature_scale
+    wrap_lin_inv = wrapper_inv[:3, :3]
+
     for j, (_, parent_slot, _) in enumerate(joint_specs):
         if parent_slot is None:
-            t_loc = (np.linalg.inv(wrapper_mat)[:3, :3]) @ world_pos[j]
-            r_loc = _mat3_to_quat(q_wrap_mat.T @ world_rot[j])
+            t_loc = wrap_lin_inv @ world_pos[j]
+            r_loc = _mat3_to_quat(world_rot[j])
         else:
             p_idx = slot_to_jidx[parent_slot]
             children_map[p_idx].append(joint_node_offset + j)
-            t_loc = (world_rot[p_idx].T @ (world_pos[j] - world_pos[p_idx])) / spec.armature_scale
+            t_loc = world_rot[p_idx].T @ wrap_lin_inv @ (world_pos[j] - world_pos[p_idx])
             r_loc = _mat3_to_quat(world_rot[p_idx].T @ world_rot[j])
         local_bind_trs.append((t_loc, r_loc))
 
@@ -562,92 +617,160 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
             p_idx = slot_to_jidx[parent_slot]
             world_bind_mats[j] = world_bind_mats[p_idx] @ local_m
 
-    # Build skinned mesh primitives (one box segment per joint)
-    all_pos, all_norm, all_joints, all_weights, all_idx = [], [], [], [], []
-    vert_cursor = 0
-    for j, (slot, parent_slot, pos) in enumerate(joint_specs):
-        # Choose segment endpoint toward primary child or short tip
-        child_indices = [
-            c_node - joint_node_offset for c_node in children_map[j]
-        ]
-        if child_indices:
-            p_end = world_pos[child_indices[0]]
-        elif slot == "head":
-            p_end = pos + np.array([0.0, 0.18, 0.0])
-        elif "hand" in slot:
-            sign = 1.0 if "left" in slot else -1.0
-            p_end = pos + np.array([0.08 * sign, 0.0, 0.0])
-        elif "toes" in slot:
-            p_end = pos + np.array([0.0, 0.0, 0.06])
-        else:
-            p_end = pos + np.array([0.0, 0.08, 0.0])
-
-        half_w = 0.09 if slot in ("hips", "spine", "spine_1", "spine_2", "head") else 0.045
-        p, n, jt, wt, idx = _make_box_segment(pos, p_end, half_w, j)
-        all_pos.append(p)
-        all_norm.append(n)
-        all_joints.append(jt)
-        all_weights.append(wt)
-        all_idx.append((idx + vert_cursor).astype(np.uint16))
-        vert_cursor += p.shape[0]
-
-    pos_arr = np.vstack(all_pos)
-    norm_arr = np.vstack(all_norm)
-    joints_arr = np.vstack(all_joints)
-    weights_arr = np.vstack(all_weights)
-    idx_arr = np.concatenate(all_idx)
-
     builder = _GLBBuilder()
-    acc_pos = builder.add_accessor(
-        pos_arr,
-        accessor_type="VEC3",
-        component_type=CT_FLOAT,
-        target=TARGET_ARRAY_BUFFER,
-        include_minmax=True,
-    )
-    acc_norm = builder.add_accessor(
-        norm_arr,
-        accessor_type="VEC3",
-        component_type=CT_FLOAT,
-        target=TARGET_ARRAY_BUFFER,
-    )
-    acc_joints = builder.add_accessor(
-        joints_arr,
-        accessor_type="VEC4",
-        component_type=CT_UNSIGNED_BYTE,
-        target=TARGET_ARRAY_BUFFER,
-    )
-    acc_weights = builder.add_accessor(
-        weights_arr,
-        accessor_type="VEC4",
-        component_type=CT_FLOAT,
-        target=TARGET_ARRAY_BUFFER,
-    )
-    acc_idx = builder.add_accessor(
-        idx_arr,
-        accessor_type="SCALAR",
-        component_type=CT_UNSIGNED_SHORT,
-        target=TARGET_ELEMENT_ARRAY_BUFFER,
-    )
+    acc_pos = acc_norm = acc_joints = acc_weights = acc_idx = acc_ibm = None
+    acc_armor_pos = acc_armor_idx = None
 
-    # InverseBindMatrices: IBM_j = inv(world_bind_mats[j]) (mesh node world = I)
-    # Transposed to column-major for glTF 2.0
-    ibms = np.array(
-        [np.linalg.inv(m).T for m in world_bind_mats],
-        dtype=np.float32,
-    )
-    acc_ibm = builder.add_accessor(
-        ibms.reshape(n_joints, 16),
-        accessor_type="MAT4",
-        component_type=CT_FLOAT,
-    )
+    if not spec.skinless:
+        all_pos, all_norm, all_joints, all_weights, all_idx = [], [], [], [], []
+        vert_cursor = 0
+        for j, (slot, _, pos) in enumerate(joint_specs):
+            child_indices = [
+                c_node - joint_node_offset for c_node in children_map[j]
+            ]
+            if child_indices:
+                p_end = world_pos[child_indices[0]]
+            elif slot == "head":
+                p_end = pos + yaw_mat @ np.array([0.0, 0.18, 0.0])
+            elif "hand" in slot:
+                sign = 1.0 if "left" in slot else -1.0
+                p_end = pos + yaw_mat @ np.array([0.08 * sign, 0.0, 0.0])
+            elif "toes" in slot:
+                p_end = pos + yaw_mat @ np.array([0.0, 0.0, 0.06])
+            else:
+                p_end = pos + yaw_mat @ np.array([0.0, 0.08, 0.0])
+
+            half_w = 0.09 if slot in ("hips", "spine", "spine_1", "spine_2", "head") else 0.045
+            p, n, jt, wt, idx = _make_box_segment(pos, p_end, half_w, j)
+            all_pos.append(p)
+            all_norm.append(n)
+            all_joints.append(jt)
+            all_weights.append(wt)
+            all_idx.append((idx + vert_cursor).astype(np.uint16))
+            vert_cursor += p.shape[0]
+
+        pos_arr = np.vstack(all_pos)
+        norm_arr = np.vstack(all_norm)
+        joints_arr = np.vstack(all_joints)
+        weights_arr = np.vstack(all_weights)
+        idx_arr = np.concatenate(all_idx)
+
+        if spec.pack_shared_buffer_view:
+            # Interleave POSITION (12B) + NORMAL (12B) in one bufferView with byteStride=24
+            interleaved = np.hstack(
+                [
+                    pos_arr.astype(np.float32),
+                    norm_arr.astype(np.float32),
+                ]
+            )
+            bv_idx = builder.append_bytes(
+                np.ascontiguousarray(interleaved).tobytes(),
+                target=TARGET_ARRAY_BUFFER,
+                byte_stride=24,
+            )
+            acc_pos_dict: dict[str, Any] = {
+                "bufferView": bv_idx,
+                "byteOffset": 0,
+                "componentType": CT_FLOAT,
+                "count": int(pos_arr.shape[0]),
+                "type": "VEC3",
+                "min": [float(v) for v in pos_arr.min(axis=0)],
+                "max": [float(v) for v in pos_arr.max(axis=0)],
+            }
+            builder.accessors.append(acc_pos_dict)
+            acc_pos = len(builder.accessors) - 1
+            builder.accessors.append(
+                {
+                    "bufferView": bv_idx,
+                    "byteOffset": 12,
+                    "componentType": CT_FLOAT,
+                    "count": int(norm_arr.shape[0]),
+                    "type": "VEC3",
+                }
+            )
+            acc_norm = len(builder.accessors) - 1
+        else:
+            acc_pos = builder.add_accessor(
+                pos_arr,
+                accessor_type="VEC3",
+                component_type=CT_FLOAT,
+                target=TARGET_ARRAY_BUFFER,
+                byte_stride=16 if spec.byte_stride_interleave else None,
+                include_minmax=True,
+            )
+            acc_norm = builder.add_accessor(
+                norm_arr,
+                accessor_type="VEC3",
+                component_type=CT_FLOAT,
+                target=TARGET_ARRAY_BUFFER,
+                byte_stride=16 if spec.byte_stride_interleave else None,
+            )
+
+        acc_joints = builder.add_accessor(
+            joints_arr,
+            accessor_type="VEC4",
+            component_type=CT_UNSIGNED_BYTE,
+            target=TARGET_ARRAY_BUFFER,
+        )
+        acc_weights = builder.add_accessor(
+            weights_arr,
+            accessor_type="VEC4",
+            component_type=CT_FLOAT,
+            target=TARGET_ARRAY_BUFFER,
+        )
+        acc_idx = builder.add_accessor(
+            idx_arr,
+            accessor_type="SCALAR",
+            component_type=CT_UNSIGNED_SHORT,
+            target=TARGET_ELEMENT_ARRAY_BUFFER,
+        )
+
+        if spec.multi_skin:
+            # Second skinned mesh (e.g. chest armor box weighted to spine/hips)
+            ap, _, _, _, aidx = _make_box_segment(
+                world_pos[0], world_pos[1], 0.12, 1
+            )
+            acc_armor_pos = builder.add_accessor(
+                ap,
+                accessor_type="VEC3",
+                component_type=CT_FLOAT,
+                target=TARGET_ARRAY_BUFFER,
+                include_minmax=True,
+            )
+            acc_armor_idx = builder.add_accessor(
+                aidx,
+                accessor_type="SCALAR",
+                component_type=CT_UNSIGNED_SHORT,
+                target=TARGET_ELEMENT_ARRAY_BUFFER,
+            )
+
+        ibms = np.array(
+            [np.linalg.inv(m).T for m in world_bind_mats],
+            dtype=np.float32,
+        )
+        acc_ibm = builder.add_accessor(
+            ibms.reshape(n_joints, 16),
+            accessor_type="MAT4",
+            component_type=CT_FLOAT,
+        )
 
     # Construct glTF nodes
-    nodes: list[dict[str, Any]] = [
-        {"name": "CharacterMesh", "mesh": 0, "skin": 0},
-    ]
+    nodes: list[dict[str, Any]] = []
+    if not spec.skinless:
+        nodes.append({"name": "CharacterMesh", "mesh": 0, "skin": 0})
+        if spec.multi_skin:
+            nodes.append({"name": "ArmorMesh", "mesh": 1, "skin": 1})
     if has_wrapper:
-        nodes.append(wrapper_trs)
+        if spec.use_matrix_nodes:
+            nodes.append(
+                {
+                    "name": "Armature",
+                    "matrix": [float(v) for v in wrapper_mat.T.reshape(-1)],
+                    "children": [joint_node_offset],
+                }
+            )
+        else:
+            nodes.append(wrapper_trs)
 
     for j in range(n_joints):
         t_loc, r_loc = local_bind_trs[j]
@@ -657,11 +780,19 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
                 np.deg2rad(spec.dirty_node_pose_deg),
             )
             r_loc = _quat_mul(delta_q, r_loc)
-        node_dict: dict[str, Any] = {
-            "name": joint_names[j],
-            "translation": [float(v) for v in t_loc],
-            "rotation": [float(v) for v in r_loc],
-        }
+
+        if spec.use_matrix_nodes:
+            node_mat = _trs_matrix(t=t_loc, q=r_loc)
+            node_dict: dict[str, Any] = {
+                "name": joint_names[j],
+                "matrix": [float(v) for v in node_mat.T.reshape(-1)],
+            }
+        else:
+            node_dict = {
+                "name": joint_names[j],
+                "translation": [float(v) for v in t_loc],
+                "rotation": [float(v) for v in r_loc],
+            }
         if children_map[j]:
             node_dict["children"] = children_map[j]
         nodes.append(node_dict)
@@ -670,15 +801,12 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
     if spec.include_walk_animation:
         k_frames = max(5, int(spec.fps * spec.duration_s) + 1)
         times = np.linspace(0.0, spec.duration_s, k_frames, dtype=np.float32)
-        acc_time = builder.add_accessor(
-            times, accessor_type="SCALAR", component_type=CT_FLOAT, include_minmax=True
-        )
         phase = 2.0 * np.pi * (times / spec.duration_s)
 
         samplers: list[dict[str, Any]] = []
         channels: list[dict[str, Any]] = []
 
-        # Root hip walk bob + forward travel
+        # Root hip walk bob + forward travel in canonical yaw direction
         hips_t0, _ = local_bind_trs[0]
         hip_disp_world = np.column_stack(
             [
@@ -686,34 +814,44 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
                 0.04 * np.abs(np.sin(phase)),
                 0.6 * (times / spec.duration_s),
             ]
-        )
-        # Convert hip displacement into parent/wrapper local frame
+        ) @ yaw_mat.T
         inv_wrap_linear = wrapper_inv[:3, :3]
         hip_trans = np.array(
             [hips_t0 + inv_wrap_linear @ d for d in hip_disp_world],
             dtype=np.float32,
         )
-        if spec.sparse_translation:
-            # Store zero-based sparse offsets when testing SPARSE accessor decoding
-            acc_hip_t = builder.add_sparse_vec3_accessor(hip_trans)
-        else:
-            acc_hip_t = builder.add_accessor(
-                hip_trans, accessor_type="VEC3", component_type=CT_FLOAT
+
+        if spec.pack_shared_buffer_view and not spec.sparse_translation:
+            acc_time, acc_hip_t = builder.add_packed_accessors(
+                [
+                    (times, "SCALAR", CT_FLOAT, True),
+                    (hip_trans, "VEC3", CT_FLOAT, False),
+                ]
             )
+        else:
+            acc_time = builder.add_accessor(
+                times, accessor_type="SCALAR", component_type=CT_FLOAT, include_minmax=True
+            )
+            if spec.sparse_translation:
+                acc_hip_t = builder.add_sparse_vec3_accessor(hip_trans)
+            else:
+                acc_hip_t = builder.add_accessor(
+                    hip_trans, accessor_type="VEC3", component_type=CT_FLOAT
+                )
         samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_hip_t})
         channels.append({"sampler": len(samplers) - 1, "target": {"node": joint_node_offset, "path": "translation"}})
 
         # Joint swing animations in world delta -> local frame
         joint_swing_axes: dict[str, tuple[np.ndarray, float, float]] = {
-            "spine": (np.array([1.0, 0.0, 0.0]), 0.08, 0.0),
-            "left_thigh": (np.array([1.0, 0.0, 0.0]), 0.45, 0.0),
-            "right_thigh": (np.array([1.0, 0.0, 0.0]), 0.45, np.pi),
-            "left_shin": (np.array([1.0, 0.0, 0.0]), -0.45, -0.4),
-            "right_shin": (np.array([1.0, 0.0, 0.0]), -0.45, np.pi - 0.4),
-            "left_upper_arm": (np.array([1.0, 0.0, 0.0]), 0.35, np.pi),
-            "right_upper_arm": (np.array([1.0, 0.0, 0.0]), 0.35, 0.0),
-            "left_forearm": (np.array([1.0, 0.0, 0.0]), 0.25, np.pi),
-            "right_forearm": (np.array([1.0, 0.0, 0.0]), 0.25, 0.0),
+            "spine": (yaw_mat @ np.array([1.0, 0.0, 0.0]), 0.08, 0.0),
+            "left_thigh": (yaw_mat @ np.array([1.0, 0.0, 0.0]), 0.45, 0.0),
+            "right_thigh": (yaw_mat @ np.array([1.0, 0.0, 0.0]), 0.45, np.pi),
+            "left_shin": (yaw_mat @ np.array([1.0, 0.0, 0.0]), -0.45, -0.4),
+            "right_shin": (yaw_mat @ np.array([1.0, 0.0, 0.0]), -0.45, np.pi - 0.4),
+            "left_upper_arm": (yaw_mat @ np.array([1.0, 0.0, 0.0]), 0.35, np.pi),
+            "right_upper_arm": (yaw_mat @ np.array([1.0, 0.0, 0.0]), 0.35, 0.0),
+            "left_forearm": (yaw_mat @ np.array([1.0, 0.0, 0.0]), 0.25, np.pi),
+            "right_forearm": (yaw_mat @ np.array([1.0, 0.0, 0.0]), 0.25, 0.0),
         }
 
         for j, (slot, parent_slot, _) in enumerate(joint_specs):
@@ -722,24 +860,21 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
             axis, amp, phi = joint_swing_axes[slot]
             _, r_bind_loc = local_bind_trs[j]
             parent_idx = slot_to_jidx[parent_slot] if parent_slot else None
-            q_parent_rest_world = _mat3_to_quat(world_rot[parent_idx]) if parent_idx is not None else np.array([0.0, 0.0, 0.0, 1.0])
-            if parent_idx is None and spec.z_up_wrapper:
-                q_parent_rest_world = _axis_angle_to_quat(np.array([1.0, 0.0, 0.0]), -0.5 * np.pi)
+            parent_lin_world = (
+                world_bind_mats[parent_idx][:3, :3]
+                if parent_idx is not None
+                else wrapper_mat[:3, :3]
+            )
+            parent_lin_inv = np.linalg.inv(parent_lin_world)
 
             quats = []
             for ph in phase:
                 ang = amp * np.sin(ph + phi)
                 if "shin" in slot or "forearm" in slot:
                     ang = -abs(amp * np.sin(ph + phi))
-                dq_world = _axis_angle_to_quat(axis, float(ang))
-                # Apply world delta into local bone frame accounting for any SO(3) local axis scramble
-                dq_local = _quat_mul(
-                    _quat_mul(
-                        np.array([-q_parent_rest_world[0], -q_parent_rest_world[1], -q_parent_rest_world[2], q_parent_rest_world[3]]),
-                        dq_world,
-                    ),
-                    q_parent_rest_world,
-                )
+                dq_world = _quat_to_mat3(_axis_angle_to_quat(axis, float(ang)))
+                dq_local_mat = parent_lin_inv @ dq_world @ parent_lin_world
+                dq_local = _mat3_to_quat(dq_local_mat)
                 q_anim = _quat_mul(dq_local, r_bind_loc)
                 q_anim = q_anim / np.linalg.norm(q_anim)
                 quats.append(q_anim)
@@ -772,7 +907,6 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
                     accessor_type="VEC4",
                     component_type=CT_SHORT,
                     normalized=True,
-                    byte_stride=16 if spec.byte_stride_interleave else None,
                 )
             else:
                 if spec.inject_antipodal_flips:
@@ -781,7 +915,6 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
                     quats_arr.astype(np.float32),
                     accessor_type="VEC4",
                     component_type=CT_FLOAT,
-                    byte_stride=20 if spec.byte_stride_interleave else None,
                 )
 
             samplers.append({"input": acc_time, "interpolation": spec.interpolation, "output": acc_rot})
@@ -789,13 +922,21 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
 
         animations.append({"name": f"{spec.name}_Walk", "samplers": samplers, "channels": channels})
 
-    scene_roots = [0, 1] if has_wrapper else [0, joint_node_offset]
+    scene_roots: list[int] = []
+    if not spec.skinless:
+        scene_roots.append(0)
+        if spec.multi_skin:
+            scene_roots.append(1)
+    scene_roots.append(wrapper_node_idx if has_wrapper else joint_node_offset)
+
     doc: dict[str, Any] = {
         "asset": {"version": "2.0", "generator": "bone-snap-adversarial-generator"},
         "scene": 0,
         "scenes": [{"nodes": scene_roots}],
         "nodes": nodes,
-        "meshes": [
+    }
+    if not spec.skinless:
+        meshes: list[dict[str, Any]] = [
             {
                 "name": "AdversarialCharacter",
                 "primitives": [
@@ -810,16 +951,56 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
                     }
                 ],
             }
-        ],
-        "skins": [
+        ]
+        joint_list = [joint_node_offset + j for j in range(n_joints)]
+        skins: list[dict[str, Any]] = [
             {
                 "name": "CharacterSkin",
                 "skeleton": joint_node_offset,
                 "inverseBindMatrices": acc_ibm,
-                "joints": [joint_node_offset + j for j in range(n_joints)],
+                "joints": joint_list,
             }
-        ],
-    }
+        ]
+        if spec.multi_skin:
+            # Share joints/weights/ibms cleanly for second armor mesh
+            armor_v = 24
+            acc_armor_j = builder.add_accessor(
+                np.tile(np.array([1, 0, 0, 0], dtype=np.uint8), (armor_v, 1)),
+                accessor_type="VEC4",
+                component_type=CT_UNSIGNED_BYTE,
+                target=TARGET_ARRAY_BUFFER,
+            )
+            acc_armor_w = builder.add_accessor(
+                np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), (armor_v, 1)),
+                accessor_type="VEC4",
+                component_type=CT_FLOAT,
+                target=TARGET_ARRAY_BUFFER,
+            )
+            meshes.append(
+                {
+                    "name": "ArmorMesh",
+                    "primitives": [
+                        {
+                            "attributes": {
+                                "POSITION": acc_armor_pos,
+                                "JOINTS_0": acc_armor_j,
+                                "WEIGHTS_0": acc_armor_w,
+                            },
+                            "indices": acc_armor_idx,
+                        }
+                    ],
+                }
+            )
+            skins.append(
+                {
+                    "name": "ArmorSkin",
+                    "skeleton": joint_node_offset,
+                    "inverseBindMatrices": acc_ibm,
+                    "joints": joint_list,
+                }
+            )
+        doc["meshes"] = meshes
+        doc["skins"] = skins
     if animations:
         doc["animations"] = animations
 
@@ -827,7 +1008,7 @@ def generate_adversarial_glb(spec: RigVariantSpec) -> bytes:
 
 
 def build_default_adversarial_corpus() -> dict[str, bytes]:
-    """Generate the full Stage 1 adversarial test suite of valid .glb binaries."""
+    """Generate the full Stage 1/2 adversarial test suite of valid .glb binaries."""
     specs = [
         RigVariantSpec(name="clean_tpose_walk"),
         RigVariantSpec(
@@ -876,6 +1057,33 @@ def build_default_adversarial_corpus() -> dict[str, bytes]:
             name_style="vrm",
             dirty_node_pose_deg=30.0,
             include_walk_animation=False,
+        ),
+        RigVariantSpec(
+            name="skinless_anim_only",
+            name_style="mixamo",
+            skinless=True,
+        ),
+        RigVariantSpec(
+            name="multi_skin_accessor_offset",
+            name_style="rigify",
+            multi_skin=True,
+            pack_shared_buffer_view=True,
+        ),
+        RigVariantSpec(
+            name="matrix_nodes_only",
+            name_style="vrm",
+            use_matrix_nodes=True,
+            include_walk_animation=False,
+        ),
+        RigVariantSpec(
+            name="neg_z_facing",
+            name_style="mixamo",
+            facing_yaw_deg=180.0,
+        ),
+        RigVariantSpec(
+            name="mirrored_negative_scale",
+            name_style="rigify",
+            mirrored_x_scale=True,
         ),
     ]
     return {s.name: generate_adversarial_glb(s) for s in specs}

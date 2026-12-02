@@ -55,6 +55,7 @@ def retarget(
     config: RetargetConfig | None = None,
     ik_foot_lock: bool = True,
     preserve_root_motion: bool = True,
+    root_motion_mode: str | None = None,
     rest_pose_align: bool = True,
     compress_tolerance: float = 1e-4,
 ) -> RetargetResult:
@@ -66,6 +67,7 @@ def retarget(
     cfg = config or RetargetConfig(
         ik_foot_lock=ik_foot_lock,
         preserve_root_motion=preserve_root_motion,
+        root_motion_mode=root_motion_mode or ("preserve" if preserve_root_motion else "in_place"),
         rest_pose_align=rest_pose_align,
         compress_tolerance=compress_tolerance,
     )
