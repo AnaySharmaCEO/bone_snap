@@ -321,6 +321,10 @@ class MappingPlan:
     requires_manual_review: bool
     review_reasons: list[str] = field(default_factory=list)
     source_name_to_node: dict[str, int] = field(default_factory=dict, repr=False)
+    source_slot_to_node: dict[CanonicalBone, int] = field(default_factory=dict, repr=False)
+    target_slot_to_node: dict[CanonicalBone, int] = field(default_factory=dict, repr=False)
+    source_slots: dict[CanonicalBone, int] = field(default_factory=dict, repr=False)
+    target_slots: dict[CanonicalBone, int] = field(default_factory=dict, repr=False)
 
     def override(self, target_bone: str | int, source_bone: str | int | None) -> MappingPlan:
         """Apply a manual override from target bone (name or node index) to source bone."""
@@ -375,6 +379,21 @@ class MappingPlan:
             self.unmapped_source_nodes = [
                 name for name in self.source_name_to_node if name not in mapped_sources
             ]
+        core_confs = [
+            e.confidence
+            for e in self.entries
+            if e.canonical_slot in REQUIRED_CORE_SLOTS and e.source_name is not None
+        ]
+        if core_confs:
+            self.overall_confidence = float(sum(core_confs) / len(REQUIRED_CORE_SLOTS))
+            mapped_core_slots = {
+                e.canonical_slot
+                for e in self.entries
+                if e.canonical_slot in REQUIRED_CORE_SLOTS and e.source_name is not None
+            }
+            if len(mapped_core_slots) == len(REQUIRED_CORE_SLOTS) and min(core_confs) >= 0.5:
+                self.requires_manual_review = False
+                self.review_reasons = []
 
     def _find_target_entry(self, target_bone: str | int) -> BoneMappingEntry:
         for entry in self.entries:

@@ -4,6 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 
+from .chains import (
+    apply_clavicle_carryover,
+    apply_ntom_spine_chain,
+    apply_twist_distribution,
+    compute_limb_pose_alignment,
+    extract_slot_maps,
+)
 from .codec import CT_FLOAT, GLBDocument, append_buffer_accessor, pack_glb
 from .errors import NoAnimationError
 from .math3d import (
@@ -16,7 +23,7 @@ from .math3d import (
     unwrap_quat_hemisphere,
 )
 from .skeleton import SceneGraphData
-from .types import AnimationClip, RetargetConfig, Skeleton
+from .types import AnimationClip, CanonicalBone, MappingPlan, RetargetConfig, Skeleton
 
 
 def select_animation_clip(clips: list[AnimationClip], config: RetargetConfig) -> AnimationClip:
@@ -131,9 +138,10 @@ def solve_world_retarget(
     src_clip: AnimationClip,
     tgt_graph: SceneGraphData,
     tgt_skel: Skeleton,
-    node_mapping: dict[int, int],  # target_node_index -> source_node_index
+    node_mapping: dict[int, int] | None,
     config: RetargetConfig,
     *,
+    mapping_plan: MappingPlan | None = None,
     query_times: np.ndarray | None = None,
     pose_align_world_mats: dict[int, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, dict[int, np.ndarray], dict[int, np.ndarray]]:
@@ -143,9 +151,60 @@ def solve_world_retarget(
         ``(times, rot_tracks, trans_tracks)`` where ``rot_tracks[node]`` is ``(T, 4)``
         ``[x, y, z, w]`` and ``trans_tracks[node]`` is ``(T, 3)``.
     """
+    times, rot_tracks, trans_tracks, _, _, _ = solve_world_kinematics(
+        src_graph=src_graph,
+        src_skel=src_skel,
+        src_clip=src_clip,
+        tgt_graph=tgt_graph,
+        tgt_skel=tgt_skel,
+        node_mapping=node_mapping,
+        config=config,
+        mapping_plan=mapping_plan,
+        query_times=query_times,
+        pose_align_world_mats=pose_align_world_mats,
+    )
+    return times, rot_tracks, trans_tracks
+
+
+def solve_world_kinematics(
+    src_graph: SceneGraphData,
+    src_skel: Skeleton,
+    src_clip: AnimationClip,
+    tgt_graph: SceneGraphData,
+    tgt_skel: Skeleton,
+    node_mapping: dict[int, int] | None,
+    config: RetargetConfig,
+    *,
+    mapping_plan: MappingPlan | None = None,
+    query_times: np.ndarray | None = None,
+    pose_align_world_mats: dict[int, np.ndarray] | None = None,
+) -> tuple[
+    np.ndarray,
+    dict[int, np.ndarray],
+    dict[int, np.ndarray],
+    np.ndarray,
+    dict[str, float],
+    dict[CanonicalBone, int],
+]:
+    """Solve full vectorized FK world matrices and local tracks, plus rest alignment telemetry."""
     times = query_times if query_times is not None else build_sample_times(src_clip, config.target_fps)
     t_len = len(times)
     src_world, _, _, _ = evaluate_scene_world_matrices(src_graph, src_skel, src_clip, times)
+
+    tgt_slot_to_node: dict[CanonicalBone, int] = {}
+    src_slot_to_node: dict[CanonicalBone, int] = {}
+    if mapping_plan is not None:
+        plan_map, tgt_slot_to_node, src_slot_to_node = extract_slot_maps(mapping_plan)
+        active_map = plan_map if node_mapping is None else node_mapping
+    else:
+        active_map = node_mapping or {}
+
+    rest_pose_deltas_deg: dict[str, float] = {}
+    align_mats = pose_align_world_mats
+    if align_mats is None and config.rest_pose_align and mapping_plan is not None:
+        align_mats, rest_pose_deltas_deg = compute_limb_pose_alignment(
+            src_skel, tgt_skel, src_slot_to_node, tgt_slot_to_node, active_map
+        )
 
     r_src_canon = src_skel.canonical_frame_rotation
     r_tgt_canon = tgt_skel.canonical_frame_rotation
@@ -153,7 +212,7 @@ def solve_world_retarget(
 
     # Precompute desired target world linear orientation L_tgt_world[node] (T, 3, 3)
     desired_world_lin: dict[int, np.ndarray] = {}
-    for tgt_node, src_node in node_mapping.items():
+    for tgt_node, src_node in active_map.items():
         s_bind = src_skel.joint_by_node[src_node].bind_world_matrix[:3, :3]
         t_bind = tgt_skel.joint_by_node[tgt_node].bind_world_matrix[:3, :3]
 
@@ -165,15 +224,43 @@ def solve_world_retarget(
             delta_canon = r_src_canon @ delta_src @ r_src_canon.T
             delta_tgt = r_tgt_canon.T @ delta_canon @ r_tgt_canon
 
-        if pose_align_world_mats and tgt_node in pose_align_world_mats:
-            aligned_bind = pose_align_world_mats[tgt_node] @ t_bind
+        if align_mats and tgt_node in align_mats:
+            aligned_bind = align_mats[tgt_node] @ t_bind
         else:
             aligned_bind = t_bind
         desired_world_lin[tgt_node] = delta_tgt @ aligned_bind
 
-    # Root hips translation transfer
-    tgt_hips = tgt_skel.root_joint_index
-    src_hips = node_mapping.get(tgt_hips)
+    if mapping_plan is not None:
+        apply_ntom_spine_chain(
+            desired_world_lin,
+            src_world,
+            src_skel,
+            tgt_skel,
+            src_slot_to_node,
+            tgt_slot_to_node,
+            active_map,
+        )
+        apply_clavicle_carryover(
+            desired_world_lin,
+            src_world,
+            src_skel,
+            tgt_skel,
+            src_slot_to_node,
+            tgt_slot_to_node,
+            active_map,
+            config.clavicle_carryover,
+        )
+        apply_twist_distribution(
+            desired_world_lin,
+            tgt_skel,
+            tgt_slot_to_node,
+            active_map,
+            config.twist_distribution,
+        )
+
+    # Root hips translation transfer (uses mapped HIPS slot when available so outer Root stays separate)
+    tgt_hips = tgt_slot_to_node.get(CanonicalBone.HIPS, tgt_skel.root_joint_index)
+    src_hips = active_map.get(tgt_hips)
     desired_hips_world_pos: np.ndarray | None = None
     desired_outer_root_delta: np.ndarray | None = None
     outer_root_node: int | None = None
@@ -245,7 +332,6 @@ def solve_world_retarget(
 
         solved_t = base_t
         if node_idx == tgt_hips and desired_hips_world_pos is not None:
-            # Convert world hips pos into animated parent frame cleanly (handles 0.01/mirrored scale)
             parent_inv = np.linalg.inv(w_parent)
             solved_t = np.einsum("tij,tj->ti", parent_inv[:, :3, :3], desired_hips_world_pos) + parent_inv[:, :3, 3]
             trans_tracks[node_idx] = solved_t
@@ -256,7 +342,6 @@ def solve_world_retarget(
 
         solved_q = base_q
         if node_idx in desired_world_lin:
-            # Recover local pure rotation: inv(L_parent) * L_desired * inv(scale_diag)
             parent_lin_inv = np.linalg.inv(w_parent[:, :3, :3])
             local_lin = parent_lin_inv @ desired_world_lin[node_idx]
             if np.any(np.abs(base_scale[0] - 1.0) > 1e-6):
@@ -269,13 +354,12 @@ def solve_world_retarget(
             and node_idx in tgt_skel.joint_by_node
             and tgt_skel.joint_by_node[node_idx].rest_divergence_deg > 1e-2
         ):
-            # Bake clean bind pose track onto dirty unanimated skeleton joints
             rot_tracks[node_idx] = unwrap_quat_hemisphere(solved_q)
 
         m_loc = trs_to_mat4(solved_t, solved_q, base_scale)
         tgt_world[:, node_idx] = w_parent @ m_loc
 
-    return times, rot_tracks, trans_tracks
+    return times, rot_tracks, trans_tracks, tgt_world, rest_pose_deltas_deg, tgt_slot_to_node
 
 
 def pack_retargeted_glb(

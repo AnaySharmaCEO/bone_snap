@@ -932,6 +932,8 @@ def compute_mapping_plan(
         requires_manual_review=bool(review_reasons),
         review_reasons=review_reasons,
         source_name_to_node=source_name_to_node,
+        source_slot_to_node=dict(s_ana.slot_to_node),
+        target_slot_to_node=dict(t_ana.slot_to_node),
     )
 
 
@@ -968,6 +970,8 @@ def apply_user_mapping_overrides(
         requires_manual_review=plan.requires_manual_review,
         review_reasons=list(plan.review_reasons),
         source_name_to_node={j.name: j.node_index for j in src_skel.joints},
+        source_slot_to_node=dict(plan.source_slot_to_node),
+        target_slot_to_node=dict(plan.target_slot_to_node),
     )
     for tgt_name, src_name in mapping.items():
         resolved.override(tgt_name, src_name)
