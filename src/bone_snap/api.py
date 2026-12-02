@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .mapper import inspect_mapping_bytes
 from .skeleton import inspect_glb_bytes
 from .types import (
     MappingPlan,
@@ -31,8 +32,7 @@ def inspect_mapping(
     config: RetargetConfig | None = None,
 ) -> MappingPlan:
     """Compute a bone correspondence plan and ranked candidates without baking output."""
-    _ = (_read_glb_input(source), _read_glb_input(target), config)
-    raise NotImplementedError("Stage 3 will implement the topology/geometry/lexical auto-mapper.")
+    return inspect_mapping_bytes(_read_glb_input(source), _read_glb_input(target), config)
 
 
 def retarget_bytes(
