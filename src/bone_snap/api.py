@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .skeleton import inspect_glb_bytes
 from .types import (
     MappingPlan,
     RetargetConfig,
@@ -20,8 +21,8 @@ def _read_glb_input(glb: bytes | str | Path) -> bytes:
 
 def inspect_glb(glb: bytes | str | Path) -> SceneInspection:
     """Inspect a .glb file's skeletal hierarchy, bind pose health, and animations."""
-    _ = _read_glb_input(glb)
-    raise NotImplementedError("Stage 2 will implement the spec-strict GLB codec and inspector.")
+    _, _, _, inspection = inspect_glb_bytes(_read_glb_input(glb))
+    return inspection
 
 
 def inspect_mapping(
