@@ -37,6 +37,9 @@ bone-snap = "bone_snap.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+bone_snap = ["ui_dist/**/*", "ui_dist/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

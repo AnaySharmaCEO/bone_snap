@@ -92,5 +92,6 @@ def launch_ui(
     open_browser: bool = True,
 ) -> None:
     """Launch the local bone-snap browser 3D studio."""
-    _ = (source, target, port, open_browser)
-    raise NotImplementedError("Stage 3D will bundle and serve the static WebGL/Pyodide studio.")
+    from .server import serve_studio
+
+    serve_studio(source=source, target=target, port=port, open_browser=open_browser)
