@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -98,14 +101,19 @@ class TestStage1Contracts(unittest.TestCase):
                 )
             ],
             unmapped_target_nodes=["Bone.001"],
-            unmapped_source_nodes=["mixamorig:Hips"],
+            unmapped_source_nodes=["mixamorig:Hips", "mixamorig:Spine"],
             overall_confidence=0.35,
             requires_manual_review=True,
             review_reasons=["Low confidence"],
+            source_name_to_node={"mixamorig:Hips": 1, "mixamorig:Spine": 2},
         )
+        plan.override("Bone.001", "mixamorig:Spine")
+        self.assertEqual(plan.entries[0].source_node_index, 2)
         plan.override("Bone.001", "mixamorig:Hips")
         self.assertEqual(plan.entries[0].source_node_index, 1)
         self.assertEqual(plan.entries[0].strategy, "manual")
+        self.assertEqual(plan.unmapped_target_nodes, [])
+        self.assertEqual(plan.unmapped_source_nodes, ["mixamorig:Spine"])
         payload = json.dumps(plan.to_dict())
         self.assertIn("mixamorig:Hips", payload)
         code = plan.to_python_code()
@@ -140,7 +148,7 @@ class TestStage1Contracts(unittest.TestCase):
 class TestStage1AdversarialCorpus(unittest.TestCase):
     def test_all_adversarial_glbs_pass_binary_and_schema_invariants(self) -> None:
         corpus = build_default_adversarial_corpus()
-        self.assertGreaterEqual(len(corpus), 8)
+        self.assertGreaterEqual(len(corpus), 13)
 
         for name, glb_bytes in corpus.items():
             with self.subTest(rig=name):
@@ -156,16 +164,21 @@ class TestStage1AdversarialCorpus(unittest.TestCase):
                     self.assertEqual(offset % 4, 0)
                     self.assertLessEqual(offset + length, len(bin_bytes))
 
+                if name == "skinless_anim_only":
+                    self.assertNotIn("skins", doc)
+                    self.assertNotIn("meshes", doc)
+                    self.assertIn("animations", doc)
+                    continue
+
                 # Skin and inverseBindMatrices checks
-                self.assertEqual(len(doc["skins"]), 1)
+                self.assertGreaterEqual(len(doc["skins"]), 1)
                 skin = doc["skins"][0]
                 ibm_acc = doc["accessors"][skin["inverseBindMatrices"]]
                 self.assertEqual(ibm_acc["type"], "MAT4")
                 self.assertEqual(ibm_acc["count"], len(skin["joints"]))
                 ibm_bv = doc["bufferViews"][ibm_acc["bufferView"]]
-                raw_ibms = bin_bytes[
-                    ibm_bv.get("byteOffset", 0) : ibm_bv.get("byteOffset", 0) + ibm_bv["byteLength"]
-                ]
+                ibm_off = ibm_bv.get("byteOffset", 0) + ibm_acc.get("byteOffset", 0)
+                raw_ibms = bin_bytes[ibm_off : ibm_off + ibm_acc["count"] * 64]
                 mats = np.frombuffer(raw_ibms, dtype=np.float32).reshape(-1, 4, 4).transpose(0, 2, 1)
                 dets = np.linalg.det(mats)
                 self.assertTrue(np.all(np.abs(dets) > 1e-6), f"{name} has singular IBM")
@@ -208,8 +221,22 @@ class TestStage1AdversarialCorpus(unittest.TestCase):
         joint_names = [doc_unnamed["nodes"][i]["name"] for i in doc_unnamed["skins"][0]["joints"]]
         self.assertTrue(all(n.startswith("Bone.") for n in joint_names))
 
-        # Verify metric upright world positions across normal, 0.01-scale, Z-up, and scrambled rigs
-        for rig_name in ("clean_tpose_walk", "armature_001_scale", "scrambled_local_axes", "unnamed_zup_cursed"):
+        doc_multi, _ = _unpack_glb_raw(corpus["multi_skin_accessor_offset"])
+        self.assertEqual(len(doc_multi["skins"]), 2)
+        self.assertTrue(any(acc.get("byteOffset", 0) > 0 for acc in doc_multi["accessors"]))
+
+        doc_mat, _ = _unpack_glb_raw(corpus["matrix_nodes_only"])
+        self.assertTrue(all("matrix" in doc_mat["nodes"][j] for j in doc_mat["skins"][0]["joints"]))
+
+        # Verify metric upright world positions across normal, 0.01-scale, Z-up, scrambled, -Z, and mirrored rigs
+        for rig_name in (
+            "clean_tpose_walk",
+            "armature_001_scale",
+            "scrambled_local_axes",
+            "unnamed_zup_cursed",
+            "neg_z_facing",
+            "mirrored_negative_scale",
+        ):
             doc_r, _ = _unpack_glb_raw(corpus[rig_name])
             w_mats = _compute_world_matrices(doc_r["nodes"], doc_r["scenes"][0]["nodes"])
             joint_ys = [float(w_mats[j][1, 3]) for j in doc_r["skins"][0]["joints"]]
@@ -217,6 +244,31 @@ class TestStage1AdversarialCorpus(unittest.TestCase):
             self.assertGreater(max(joint_ys), 1.55, msg=f"{rig_name} head height")
             hips_node = doc_r["skins"][0]["joints"][0]
             np.testing.assert_allclose(w_mats[hips_node][:3, 3], [0.0, 0.95, 0.0], atol=1e-4)
+
+    def test_all_adversarial_glbs_pass_khronos_gltf_validator(self) -> None:
+        validator_script = ROOT / "tools" / "gltf_validator" / "validate.cjs"
+        node_bin = shutil.which("node")
+        if not validator_script.exists() or node_bin is None or not (
+            ROOT / "tools" / "gltf_validator" / "node_modules" / "gltf-validator"
+        ).exists():
+            self.skipTest("Khronos gltf-validator Node tool not installed locally")
+
+        corpus = build_default_adversarial_corpus()
+        with tempfile.TemporaryDirectory() as tmp:
+            paths: list[str] = []
+            for name, raw in corpus.items():
+                p = Path(tmp) / f"{name}.glb"
+                p.write_bytes(raw)
+                paths.append(str(p))
+            proc = subprocess.run(
+                [node_bin, str(validator_script), *paths],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            report = json.loads(proc.stdout)
+            self.assertEqual(proc.returncode, 0, f"Khronos validator failed: {proc.stdout}")
+            self.assertEqual(report["totalErrors"], 0, f"Validator errors: {report}")
 
 
 if __name__ == "__main__":

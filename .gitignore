@@ -7,4 +7,5 @@ build/
 .pytest_cache/
 node_modules/
 frontend/dist/
+*.tsbuildinfo
 .DS_Store

@@ -1,0 +1,9 @@
+{
+  "name": "bone-snap-gltf-validator",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local dev/CI Khronos gltf-validator runner for bone-snap verification gates.",
+  "devDependencies": {
+    "gltf-validator": "^2.0.0-dev.3.10"
+  }
+}
