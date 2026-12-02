@@ -158,6 +158,7 @@ class JointNode:
     ibm_present: bool = False
     rest_divergence_deg: float = 0.0
     canonical_pos: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64))
+    mirror_node_index: int | None = None
 
     def to_ui_dot(self) -> dict[str, Any]:
         """Serialize joint into compact node metadata for the 3D mapping modal."""
@@ -165,6 +166,7 @@ class JointNode:
             "nodeIndex": self.node_index,
             "name": self.name,
             "parentIndex": self.parent_index,
+            "mirrorNodeIndex": self.mirror_node_index,
             "canonicalPos": [float(v) for v in self.canonical_pos],
             "worldPos": [float(v) for v in self.bind_world_matrix[:3, 3]],
         }
@@ -190,6 +192,9 @@ class Skeleton:
     mesh_node_indices: list[int] = field(default_factory=list)
     canonical_frame_rotation: np.ndarray = field(
         default_factory=lambda: np.eye(3, dtype=np.float64)
+    )
+    canonical_matrix: list[float] = field(
+        default_factory=lambda: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     )
     is_skinless: bool = False
     has_negative_scale: bool = False
@@ -261,6 +266,7 @@ class SceneInspection:
             "nodeCount": self.node_count,
             "meshCount": self.mesh_count,
             "hasDraco": self.has_draco,
+            "canonicalMatrix": list(self.skeleton.canonical_matrix),
             "diagnostics": list(self.diagnostics),
             "joints": [j.to_ui_dot() for j in self.skeleton.joints],
         }

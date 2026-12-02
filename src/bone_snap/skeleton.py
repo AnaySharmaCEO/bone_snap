@@ -593,6 +593,31 @@ def extract_skeleton(
     for j, c_pos in zip(joint_nodes, canon_pts):
         j.canonical_pos = c_pos
 
+    # Build column-major 4x4 matrix mapping scene world -> canonical 1.8m upright +Z space
+    m_canon = np.eye(4, dtype=np.float64)
+    m_canon[:3, :3] = scale_to_18 * r_canon
+    m_canon[:3, 3] = scale_to_18 * (-r_canon @ root_pos + np.array([0.0, -min_y, 0.0]))
+    canonical_matrix = [float(v) for v in m_canon.T.reshape(-1)]
+
+    # Compute L/R spatial mirror indices for Manual Mapping Modal Auto-Mirror
+    for idx_j, j in enumerate(joint_nodes):
+        cx = float(j.canonical_pos[0])
+        if abs(cx) < 0.03:
+            continue
+        target_pt = np.array([-cx, float(j.canonical_pos[1]), float(j.canonical_pos[2])], dtype=np.float64)
+        best_m: int | None = None
+        best_dist = 0.22
+        for idx_other, other in enumerate(joint_nodes):
+            if idx_other == idx_j:
+                continue
+            if float(other.canonical_pos[0]) * cx >= 0.0:
+                continue
+            d = float(np.linalg.norm(target_pt - other.canonical_pos))
+            if d < best_dist:
+                best_dist = d
+                best_m = other.node_index
+        j.mirror_node_index = best_m
+
     up_vec_world = r_canon[1]
     leg_length_m = _estimate_leg_length(joint_nodes, root_joint_idx, up_vec_world, height_m)
 
@@ -612,6 +637,7 @@ def extract_skeleton(
         skin_indices=skin_indices,
         mesh_node_indices=mesh_node_indices,
         canonical_frame_rotation=r_canon,
+        canonical_matrix=canonical_matrix,
         is_skinless=is_skinless,
         has_negative_scale=has_negative,
     )
