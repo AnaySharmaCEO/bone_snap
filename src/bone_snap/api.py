@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .mapper import inspect_mapping_bytes
+from .pipeline import parse_asset_bytes, run_retarget_pipeline
 from .skeleton import inspect_glb_bytes
 from .types import (
     MappingPlan,
@@ -43,8 +44,9 @@ def retarget_bytes(
     config: RetargetConfig | None = None,
 ) -> RetargetResult:
     """Retarget skeletal animation from source GLB bytes onto target GLB bytes."""
-    _ = (source_bytes, target_bytes, mapping, config)
-    raise NotImplementedError("Stage 2/3 will implement the end-to-end retargeting solver.")
+    src_asset = parse_asset_bytes(bytes(source_bytes))
+    tgt_asset = parse_asset_bytes(bytes(target_bytes))
+    return run_retarget_pipeline(src_asset, tgt_asset, mapping=mapping, config=config)
 
 
 def retarget(

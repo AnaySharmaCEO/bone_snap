@@ -22,7 +22,7 @@ from .math3d import (
     trs_to_mat4,
     unwrap_quat_hemisphere,
 )
-from .skeleton import SceneGraphData
+from .skeleton import SceneGraphData, compute_mapped_leg_length
 from .types import AnimationClip, CanonicalBone, MappingPlan, RetargetConfig, Skeleton
 
 
@@ -270,11 +270,17 @@ def solve_world_kinematics(
         tgt_hips_bind_pos = tgt_skel.joint_by_node[tgt_hips].bind_world_matrix[:3, 3]
         disp_src_world = src_world[:, src_hips, :3, 3] - src_hips_bind_pos[None, :]
         disp_canon = disp_src_world @ r_src_canon.T
-        leg_alpha = (
-            tgt_skel.leg_length_m / src_skel.leg_length_m
-            if src_skel.leg_length_m > 1e-4
-            else 1.0
+        src_leg_len = (
+            compute_mapped_leg_length(src_skel, src_slot_to_node)
+            if src_slot_to_node
+            else src_skel.leg_length_m
         )
+        tgt_leg_len = (
+            compute_mapped_leg_length(tgt_skel, tgt_slot_to_node)
+            if tgt_slot_to_node
+            else tgt_skel.leg_length_m
+        )
+        leg_alpha = (tgt_leg_len / src_leg_len) if src_leg_len > 1e-4 else 1.0
         scaled_canon = disp_canon * leg_alpha
 
         mode = config.root_motion_mode
@@ -366,13 +372,17 @@ def pack_retargeted_glb(
     target_doc: GLBDocument,
     target_graph: SceneGraphData,
     times: np.ndarray,
-    rot_tracks: dict[int, np.ndarray],
-    trans_tracks: dict[int, np.ndarray],
+    rot_tracks: dict[int, np.ndarray | tuple[np.ndarray, np.ndarray]],
+    trans_tracks: dict[int, np.ndarray | tuple[np.ndarray, np.ndarray]],
     *,
     animation_name: str = "bone_snap_retargeted",
     replace_animations: bool = True,
 ) -> bytes:
-    """Write retargeted animation channels losslessly onto target GLBDocument."""
+    """Write retargeted animation channels losslessly onto target GLBDocument.
+
+    Accepts either uniform ``(T, C)`` arrays or decimated ``(times_i, values_i)`` pairs
+    per channel, deduplicating shared timestamp accessors automatically.
+    """
     out_doc = target_doc.clone()
     nodes = out_doc.json_doc.get("nodes", [])
 
@@ -386,38 +396,51 @@ def pack_retargeted_glb(
             nodes[n_idx]["rotation"] = [float(v) for v in trs.rotation]
             nodes[n_idx]["scale"] = [float(v) for v in trs.scale]
 
-    acc_time = append_buffer_accessor(
-        out_doc,
-        times.astype(np.float32),
-        accessor_type="SCALAR",
-        component_type=CT_FLOAT,
-        include_minmax=True,
-    )
+    time_acc_cache: dict[bytes, int] = {}
+
+    def _get_time_accessor(ts_arr: np.ndarray) -> int:
+        f32 = np.ascontiguousarray(ts_arr, dtype=np.float32)
+        key = f32.tobytes()
+        if key not in time_acc_cache:
+            time_acc_cache[key] = append_buffer_accessor(
+                out_doc,
+                f32,
+                accessor_type="SCALAR",
+                component_type=CT_FLOAT,
+                include_minmax=True,
+            )
+        return time_acc_cache[key]
 
     samplers: list[dict[str, object]] = []
     channels: list[dict[str, object]] = []
 
     for node_idx in sorted(trans_tracks.keys()):
+        raw_t = trans_tracks[node_idx]
+        ch_times, ch_vals = raw_t if isinstance(raw_t, tuple) else (times, raw_t)
+        acc_in = _get_time_accessor(ch_times)
         acc_t = append_buffer_accessor(
             out_doc,
-            trans_tracks[node_idx].astype(np.float32),
+            ch_vals.astype(np.float32),
             accessor_type="VEC3",
             component_type=CT_FLOAT,
         )
-        samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_t})
+        samplers.append({"input": acc_in, "interpolation": "LINEAR", "output": acc_t})
         channels.append(
             {"sampler": len(samplers) - 1, "target": {"node": node_idx, "path": "translation"}}
         )
 
     for node_idx in sorted(rot_tracks.keys()):
-        q_out = unwrap_quat_hemisphere(quat_normalize(rot_tracks[node_idx])).astype(np.float32)
+        raw_r = rot_tracks[node_idx]
+        ch_times, ch_vals = raw_r if isinstance(raw_r, tuple) else (times, raw_r)
+        acc_in = _get_time_accessor(ch_times)
+        q_out = unwrap_quat_hemisphere(quat_normalize(ch_vals)).astype(np.float32)
         acc_r = append_buffer_accessor(
             out_doc,
             q_out,
             accessor_type="VEC4",
             component_type=CT_FLOAT,
         )
-        samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_r})
+        samplers.append({"input": acc_in, "interpolation": "LINEAR", "output": acc_r})
         channels.append(
             {"sampler": len(samplers) - 1, "target": {"node": node_idx, "path": "rotation"}}
         )

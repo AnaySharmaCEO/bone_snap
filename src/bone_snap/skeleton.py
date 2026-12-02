@@ -20,6 +20,7 @@ from .types import (
     AnimationChannelData,
     AnimationClip,
     AnimationSamplerData,
+    CanonicalBone,
     JointNode,
     SceneInspection,
     Skeleton,
@@ -378,6 +379,23 @@ def _estimate_leg_length(
     # Geometric fallback: root/hips vertical height above floor (excluding ankle height)
     leg_span = max(0.0, root_h - min_h)
     return leg_span if leg_span > 0.05 else max(height_m * 0.5, 0.1)
+
+
+def compute_mapped_leg_length(skeleton: Skeleton, slots: dict[CanonicalBone, int]) -> float:
+    """Compute metric thigh+shin leg length from mapped canonical joints (averaged L/R)."""
+    lengths: list[float] = []
+    for thigh_s, shin_s, foot_s in (
+        (CanonicalBone.LEFT_THIGH, CanonicalBone.LEFT_SHIN, CanonicalBone.LEFT_FOOT),
+        (CanonicalBone.RIGHT_THIGH, CanonicalBone.RIGHT_SHIN, CanonicalBone.RIGHT_FOOT),
+    ):
+        if thigh_s in slots and shin_s in slots and foot_s in slots:
+            p_h = skeleton.joint_by_node[slots[thigh_s]].bind_world_matrix[:3, 3]
+            p_k = skeleton.joint_by_node[slots[shin_s]].bind_world_matrix[:3, 3]
+            p_a = skeleton.joint_by_node[slots[foot_s]].bind_world_matrix[:3, 3]
+            l_leg = float(np.linalg.norm(p_k - p_h) + np.linalg.norm(p_a - p_k))
+            if l_leg > 0.05:
+                lengths.append(l_leg)
+    return float(np.mean(lengths)) if lengths else skeleton.leg_length_m
 
 
 def extract_skeleton(
