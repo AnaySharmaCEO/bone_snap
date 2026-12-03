@@ -91,7 +91,17 @@ export function ManualMappingModal({
     }
   }, [open, effectiveEntries, selectedTargetNode]);
 
-  // Attach/detach scissor viewport when modal opens/closes
+  // Keep latest callbacks/selections in refs so OrbitControls doesn't detach on every dot click
+  const selectedRef = useRef<number | null>(selectedTargetNode);
+  const entriesRef = useRef(effectiveEntries);
+  const srcInspRef = useRef(sourceInspection);
+  const onChangeOvrRef = useRef(onChangeOverride);
+  selectedRef.current = selectedTargetNode;
+  entriesRef.current = effectiveEntries;
+  srcInspRef.current = sourceInspection;
+  onChangeOvrRef.current = onChangeOverride;
+
+  // Attach/detach scissor viewport only when modal opens/closes or stage changes
   useEffect(() => {
     if (!open || !stage || !modalViewportRef.current) return;
     const detach = stage.attachViewport("modal", modalViewportRef.current, {
@@ -102,16 +112,18 @@ export function ManualMappingModal({
           return;
         }
         // Clicked a source dot -> bind it to the currently selected target joint!
-        if (!sourceInspection || selectedTargetNode === null) return;
-        const tgt = effectiveEntries.find((e) => e.targetNodeIndex === selectedTargetNode);
-        const src = sourceInspection.joints.find((j) => j.nodeIndex === nodeIndex);
+        const curSrcInsp = srcInspRef.current;
+        const curSel = selectedRef.current;
+        if (!curSrcInsp || curSel === null) return;
+        const tgt = entriesRef.current.find((e) => e.targetNodeIndex === curSel);
+        const src = curSrcInsp.joints.find((j) => j.nodeIndex === nodeIndex);
         if (tgt && src) {
-          onChangeOverride(tgt.targetName, src.name);
+          onChangeOvrRef.current(tgt.targetName, src.name);
         }
       },
     });
     return detach;
-  }, [open, stage, sourceInspection, selectedTargetNode, effectiveEntries, onChangeOverride]);
+  }, [open, stage]);
 
   useEffect(() => {
     if (!open || !stage) return;
@@ -122,6 +134,8 @@ export function ManualMappingModal({
     if (!open) {
       setLiveTesting(false);
       setHoverInfo(null);
+      setSelectedTargetNode(null);
+      setGhostOverlay(false);
     }
   }, [open]);
 
@@ -144,14 +158,14 @@ export function ManualMappingModal({
 
   const canAutoMirror = useMemo(() => {
     if (!selectedTargetJoint || selectedTargetJoint.mirrorNodeIndex === null) return false;
-    if (!selectedEntry?.sourceNodeIndex) return false;
+    if (selectedEntry === null || typeof selectedEntry.sourceNodeIndex !== "number") return false;
     const srcJoint = sourceJointByNode.get(selectedEntry.sourceNodeIndex);
     return Boolean(srcJoint && srcJoint.mirrorNodeIndex !== null);
   }, [selectedTargetJoint, selectedEntry, sourceJointByNode]);
 
   const handleAutoMirrorOne = () => {
     if (!selectedTargetJoint || selectedTargetJoint.mirrorNodeIndex === null) return;
-    if (!selectedEntry?.sourceNodeIndex) return;
+    if (selectedEntry === null || typeof selectedEntry.sourceNodeIndex !== "number") return;
     const mirrorTgt = targetJointByNode.get(selectedTargetJoint.mirrorNodeIndex);
     const curSrc = sourceJointByNode.get(selectedEntry.sourceNodeIndex);
     if (!mirrorTgt || !curSrc || curSrc.mirrorNodeIndex === null) return;
@@ -164,7 +178,7 @@ export function ManualMappingModal({
     const next = { ...overrides };
     let applied = 0;
     for (const entry of effectiveEntries) {
-      if (!entry.sourceNodeIndex) continue;
+      if (typeof entry.sourceNodeIndex !== "number") continue;
       const tJoint = targetJointByNode.get(entry.targetNodeIndex);
       const sJoint = sourceJointByNode.get(entry.sourceNodeIndex);
       if (!tJoint || tJoint.mirrorNodeIndex === null || !sJoint || sJoint.mirrorNodeIndex === null) {
@@ -242,10 +256,15 @@ export function ManualMappingModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center bg-[#04060b]/85 p-3 backdrop-blur-sm sm:p-5">
-      <div className="relative z-25 flex h-[90vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0b101b]/95 shadow-2xl">
-        {/* Header Bar */}
-        <div className="relative z-40 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#0d1320] px-4 py-3">
+    <>
+      <div
+        className="fixed inset-0 z-[20] bg-[#04060b]/85 backdrop-blur-sm"
+        onClick={onClose}
+      />
+      <div className="pointer-events-none fixed inset-0 z-[35] flex items-center justify-center p-3 sm:p-5">
+        <div className="pointer-events-auto flex h-[90vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-transparent shadow-2xl">
+          {/* Header Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#0d1320] px-4 py-3">
           <div className="flex items-center gap-3">
             <div>
               <h2 className="text-sm font-semibold text-white sm:text-base">
@@ -584,7 +603,8 @@ export function ManualMappingModal({
             )}
           </div>
         </div>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

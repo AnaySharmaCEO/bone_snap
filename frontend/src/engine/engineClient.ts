@@ -23,11 +23,16 @@ export class EngineClient {
     detail: "Initializing Python WASM runtime...",
   };
   private listeners = new Set<(s: RuntimeStatus) => void>();
+  private backendPromise: Promise<"pyodide" | "local-server">;
   private initPromise: Promise<void>;
   private reqSeq = 0;
 
   constructor() {
-    this.initPromise = this.detectAndInit();
+    let resolveBackend!: (b: "pyodide" | "local-server") => void;
+    this.backendPromise = new Promise((r) => {
+      resolveBackend = r;
+    });
+    this.initPromise = this.detectAndInit(resolveBackend);
   }
 
   subscribeStatus(cb: (s: RuntimeStatus) => void): () => void {
@@ -41,16 +46,20 @@ export class EngineClient {
     for (const cb of this.listeners) cb(next);
   }
 
-  private async detectAndInit(): Promise<void> {
+  private async detectAndInit(
+    resolveBackend: (b: "pyodide" | "local-server") => void
+  ): Promise<void> {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 450);
       const res = await fetch("/api/health", { signal: ctrl.signal });
       clearTimeout(timer);
-      if (res.ok) {
+      const contentType = res.headers.get("content-type") ?? "";
+      if (res.ok && contentType.includes("application/json")) {
         const data = (await res.json()) as { ok?: boolean; version?: string };
         if (data.ok) {
           this.backend = "local-server";
+          resolveBackend("local-server");
           this.setStatus({
             backend: "local-server",
             ready: true,
@@ -64,6 +73,7 @@ export class EngineClient {
     }
 
     this.backend = "pyodide";
+    resolveBackend("pyodide");
     this.worker = new Worker(new URL("./pyodide.worker.ts", import.meta.url), {
       type: "module",
     });
@@ -107,8 +117,8 @@ export class EngineClient {
   }
 
   async fetchInitialLocalPair(): Promise<InitialPairPayload> {
-    await this.initPromise;
-    if (this.backend !== "local-server") {
+    const backend = await this.backendPromise;
+    if (backend !== "local-server") {
       return { hasCustomInitial: false };
     }
     try {

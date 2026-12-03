@@ -85,6 +85,8 @@ export function App() {
   // Active buffers + sample/upload metadata
   const pairSeqRef = useRef(1);
   const [pairId, setPairId] = useState("pair_1");
+  const pairIdRef = useRef("pair_1");
+  pairIdRef.current = pairId;
   const pairLoadedIdRef = useRef<string | null>(null);
 
   const [sourceSampleId, setSourceSampleId] = useState<string>(SOURCE_SAMPLES[0].id);
@@ -325,9 +327,10 @@ export function App() {
         ]);
 
         // Warm-inspect the default pair in background once engine finishes booting
+        const initPid = pairIdRef.current;
         await engine.waitReady();
-        if (!cancelled && sourceBufRef.current && targetBufRef.current) {
-          await ensurePairLoadedInEngine(pairId, sourceBufRef.current, targetBufRef.current);
+        if (!cancelled && pairIdRef.current === initPid && sourceBufRef.current && targetBufRef.current) {
+          await ensurePairLoadedInEngine(initPid, sourceBufRef.current, targetBufRef.current);
         }
       } catch (err) {
         if (!cancelled) {
@@ -353,6 +356,7 @@ export function App() {
     if (!srcBuf || !tgtBuf) return;
 
     const pid = `pair_${++pairSeqRef.current}`;
+    pairIdRef.current = pid;
     pairLoadedIdRef.current = null;
     setPairId(pid);
     setMappingOverrides({});
@@ -399,13 +403,21 @@ export function App() {
       sourceBufRef.current = buf;
       setSourceSampleId("custom");
       setSourceName(file.name);
-      await stage?.loadHeroGLB("source", buf.slice(0), { autoPlay: true });
+      try {
+        await stage?.loadHeroGLB("source", buf.slice(0), { autoPlay: true });
+      } catch {
+        // Defer structured validation messaging (e.g. Draco / malformed GLB) to engine.loadPair
+      }
       await applyNewPairBuffers(buf, null);
     } else {
       targetBufRef.current = buf;
       setTargetSampleId("custom");
       setTargetName(file.name);
-      await stage?.loadHeroGLB("target", buf.slice(0), { autoPlay: false });
+      try {
+        await stage?.loadHeroGLB("target", buf.slice(0), { autoPlay: false });
+      } catch {
+        // Defer structured validation messaging (e.g. Draco / malformed GLB) to engine.loadPair
+      }
       await applyNewPairBuffers(null, buf);
     }
   };

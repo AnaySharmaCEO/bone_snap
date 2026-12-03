@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 
 const PYODIDE_VERSION = "0.29.3";
-const PYODIDE_BASE = `https://cdn.jsdelivr.net/npm/pyodide@${PYODIDE_VERSION}/dist/`;
+const PYODIDE_BASE = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
 const PYODIDE_MJS = `${PYODIDE_BASE}pyodide.mjs`;
 const WHEEL_PATH = "/py/bone_snap-0.1.0-py3-none-any.whl";
 
@@ -40,9 +40,11 @@ async function ensurePyodide(): Promise<{ py: PyodideInstance; bridge: ReturnTyp
       const py = await mod.loadPyodide({ indexURL: PYODIDE_BASE });
       await py.loadPackage(["numpy", "micropip"]);
       const wheelUrl = new URL(WHEEL_PATH, self.location.origin).href;
-      const micropip = py.pyimport("micropip");
-      await micropip.install(wheelUrl, false);
-      micropip.destroy?.();
+      (self as unknown as { _bs_wheel_url: string })._bs_wheel_url = wheelUrl;
+      await py.runPythonAsync(`
+import js, micropip
+await micropip.install(str(js._bs_wheel_url), deps=False)
+`);
 
       const info = await py.runPythonAsync(`
 import json, numpy, bone_snap
@@ -181,9 +183,11 @@ out_bytes = res.pop("outputBytes", None)
       const tuple = pyProxyToPlain<[string, Uint8Array | null]>(pyRes);
       const meta = JSON.parse(tuple[0]);
       if (meta.ok && tuple[1]) {
-        const bufCopy = new Uint8Array(tuple[1]).buffer;
-        meta.outputBuffer = bufCopy;
-        self.postMessage({ type: "RETARGET_RESULT", id: msg.id, result: meta }, [bufCopy]);
+        const srcU8 = tuple[1] instanceof Uint8Array ? tuple[1] : new Uint8Array(tuple[1]);
+        const tightCopy = new Uint8Array(srcU8.byteLength);
+        tightCopy.set(srcU8);
+        meta.outputBuffer = tightCopy.buffer;
+        self.postMessage({ type: "RETARGET_RESULT", id: msg.id, result: meta }, [tightCopy.buffer]);
       } else {
         self.postMessage({ type: "RETARGET_RESULT", id: msg.id, result: meta });
       }
