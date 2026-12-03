@@ -149,6 +149,7 @@ class TestStage3DStudioAndServer(unittest.TestCase):
 
     def test_bundled_ui_dist_and_wheel_exist_and_fit_limits(self) -> None:
         self.assertTrue((UI_DIST_DIR / "index.html").is_file(), "ui_dist/index.html missing")
+        self.assertTrue((UI_DIST_DIR / "_headers").is_file(), "ui_dist/_headers missing")
         wheel_path = UI_DIST_DIR / "py" / "bone_snap-0.1.0-py3-none-any.whl"
         self.assertTrue(wheel_path.is_file(), f"Wheel missing from {wheel_path}")
         with zipfile.ZipFile(wheel_path, "r") as zf:
