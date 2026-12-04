@@ -12,7 +12,7 @@ const STAGES: Array<{ id: SolverStageId; title: string; subtitle: string }> = [
   { id: "map", title: "Map", subtitle: "Structural + Lexical + Symmetry" },
   { id: "align", title: "Align", subtitle: "Canonical Pose & N-to-M Chains" },
   { id: "ik", title: "IK Lock", subtitle: "2-Bone Stance Contact & RDP" },
-  { id: "pack", title: "Pack", subtitle: "Pass-Through Binary GLB" },
+  { id: "pack", title: "Pack", subtitle: "Pass-Through Binary GLB / FBX" },
 ];
 
 interface ConversionTheaterProps {
@@ -76,8 +76,12 @@ export function ConversionTheater({
               metric = `Δ ${Number(payload.maxRestDeg).toFixed(1)}° rest align`;
             } else if (st.id === "ik" && typeof payload.footSlideAfterCmS === "number") {
               metric = `Slide ${Number(payload.footSlideAfterCmS).toFixed(1)} cm/s`;
-            } else if (st.id === "pack" && typeof payload.outputKB === "number") {
-              metric = `${Number(payload.outputKB).toFixed(0)} KB valid GLB`;
+            } else if (st.id === "pack" && typeof payload.outputBytes === "number") {
+              const fmt =
+                typeof payload.outputFormat === "string"
+                  ? payload.outputFormat.toUpperCase()
+                  : "GLB";
+              metric = `${(Number(payload.outputBytes) / 1024).toFixed(0)} KB valid ${fmt}`;
             }
           }
 
