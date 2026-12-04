@@ -115,14 +115,32 @@ self.onmessage = async (event: MessageEvent) => {
       (self as unknown as { _bs_tgt: Uint8Array })._bs_tgt = tgtU8;
       (self as unknown as { _bs_pair: string })._bs_pair = msg.pairId!;
 
-      const jsonStr = await py.runPythonAsync(`
+      const pyRes = await py.runPythonAsync(`
 import json, js
 from bone_snap.bridge import load_pair
 res = load_pair(str(js._bs_pair), js._bs_src.to_py(), js._bs_tgt.to_py())
-json.dumps(res)
+s_prev = res.pop("sourcePreviewGlb", None)
+t_prev = res.pop("targetPreviewGlb", None)
+(json.dumps(res), s_prev, t_prev)
 `);
-      const parsed = JSON.parse(String(jsonStr));
-      self.postMessage({ type: "PAIR_LOADED", id: msg.id, result: parsed });
+      const tuple = pyProxyToPlain<[string, Uint8Array | null, Uint8Array | null]>(pyRes);
+      const parsed = JSON.parse(String(tuple[0])) as Record<string, unknown>;
+      const transfers: ArrayBuffer[] = [];
+      if (tuple[1]) {
+        const sU8 = tuple[1] instanceof Uint8Array ? tuple[1] : new Uint8Array(tuple[1]);
+        const sCopy = new Uint8Array(sU8.byteLength);
+        sCopy.set(sU8);
+        parsed.sourcePreviewBuffer = sCopy.buffer;
+        transfers.push(sCopy.buffer);
+      }
+      if (tuple[2]) {
+        const tU8 = tuple[2] instanceof Uint8Array ? tuple[2] : new Uint8Array(tuple[2]);
+        const tCopy = new Uint8Array(tU8.byteLength);
+        tCopy.set(tU8);
+        parsed.targetPreviewBuffer = tCopy.buffer;
+        transfers.push(tCopy.buffer);
+      }
+      self.postMessage({ type: "PAIR_LOADED", id: msg.id, result: parsed }, transfers);
     } catch (err) {
       self.postMessage({
         type: "PAIR_LOADED",
@@ -178,19 +196,27 @@ res = retarget_pair(
     stage_callback=_cb,
 )
 out_bytes = res.pop("outputBytes", None)
-(json.dumps(res), out_bytes)
+out_prev = res.pop("outputPreviewGlb", None)
+(json.dumps(res), out_bytes, out_prev)
 `);
-      const tuple = pyProxyToPlain<[string, Uint8Array | null]>(pyRes);
+      const tuple = pyProxyToPlain<[string, Uint8Array | null, Uint8Array | null]>(pyRes);
       const meta = JSON.parse(tuple[0]);
+      const transfers: ArrayBuffer[] = [];
       if (meta.ok && tuple[1]) {
         const srcU8 = tuple[1] instanceof Uint8Array ? tuple[1] : new Uint8Array(tuple[1]);
         const tightCopy = new Uint8Array(srcU8.byteLength);
         tightCopy.set(srcU8);
         meta.outputBuffer = tightCopy.buffer;
-        self.postMessage({ type: "RETARGET_RESULT", id: msg.id, result: meta }, [tightCopy.buffer]);
-      } else {
-        self.postMessage({ type: "RETARGET_RESULT", id: msg.id, result: meta });
+        transfers.push(tightCopy.buffer);
       }
+      if (meta.ok && tuple[2]) {
+        const pU8 = tuple[2] instanceof Uint8Array ? tuple[2] : new Uint8Array(tuple[2]);
+        const pCopy = new Uint8Array(pU8.byteLength);
+        pCopy.set(pU8);
+        meta.outputPreviewBuffer = pCopy.buffer;
+        transfers.push(pCopy.buffer);
+      }
+      self.postMessage({ type: "RETARGET_RESULT", id: msg.id, result: meta }, transfers);
     } catch (err) {
       self.postMessage({
         type: "RETARGET_RESULT",

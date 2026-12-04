@@ -8,23 +8,30 @@ export interface SampleOption {
 
 export const SOURCE_SAMPLES: SampleOption[] = [
   {
+    id: "run_forward_fbx",
+    label: "Run_Forward.fbx",
+    tag: "FBX · Mixamo Run",
+    url: "/samples/Run_Forward.fbx",
+    description: "Binary FBX 7.4 motion source exercising cross-format .fbx -> .glb/.fbx snapping.",
+  },
+  {
     id: "anim_hero_strut",
     label: "CyberRunner · Hero Strut",
-    tag: "T-Pose · Mixamo",
+    tag: "GLB · T-Pose",
     url: "/samples/anim_hero_strut.glb",
     description: "1.75m T-pose runner walk with hip bob, arm swing, and spine counter-twist.",
   },
   {
     id: "anim_combat_ready",
     label: "CyberRunner · Combat Weave",
-    tag: "T-Pose · Spine Twist",
+    tag: "GLB · Spine Twist",
     url: "/samples/anim_combat_ready.glb",
     description: "Dynamic martial guard with torso yaw, knee crouch, and guard punches.",
   },
   {
     id: "anim_wave_victory",
     label: "CyberRunner · Wave & Hop",
-    tag: "T-Pose · Wrist Roll",
+    tag: "GLB · Wrist Roll",
     url: "/samples/anim_wave_victory.glb",
     description: "Overhead greeting wave exercising shoulder elevation and wrist pronation.",
   },
@@ -62,3 +69,4 @@ export const TARGET_SAMPLES: SampleOption[] = [
 ];
 
 export const DEFAULT_PREBAKED_RESULT_URL = "/samples/default_snapped.glb";
+export const HERO_SENTINEL_RESULT_URL = "/samples/sentinel_snapped.glb";

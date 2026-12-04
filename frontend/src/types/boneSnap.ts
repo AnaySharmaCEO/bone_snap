@@ -2,6 +2,10 @@ export type SolverStageId = "scan" | "map" | "align" | "ik" | "pack";
 
 export type RootMotionMode = "in_place" | "preserve" | "bake_to_root" | "none";
 
+export type OutputFormat = "auto" | "glb" | "fbx";
+
+export type StudioViewMode = "result" | "compare" | "source" | "target";
+
 export interface JointDot {
   nodeIndex: number;
   name: string;
@@ -19,6 +23,7 @@ export interface AnimationClipMeta {
 }
 
 export interface SceneInspection {
+  sourceFormat?: "glb" | "fbx";
   jointCount: number;
   rootJointIndex: number;
   skinCount: number;
@@ -29,6 +34,7 @@ export interface SceneInspection {
   upAxis: string;
   forwardAxis: string;
   heightM: number;
+  scaleWarning?: boolean;
   legLengthM: number;
   ibmMismatchMaxDeg: number;
   animations: AnimationClipMeta[];
@@ -115,6 +121,8 @@ export interface RetargetConfigInput {
   compress_tolerance: number;
   allow_low_confidence: boolean;
   animation_index: number;
+  output_format: OutputFormat;
+  normalize_scale: boolean;
 }
 
 export interface LoadPairSuccess {
@@ -123,12 +131,16 @@ export interface LoadPairSuccess {
   sourceInspection: SceneInspection;
   targetInspection: SceneInspection;
   mapping: MappingPlan;
+  sourcePreviewBuffer?: ArrayBuffer | null;
+  targetPreviewBuffer?: ArrayBuffer | null;
 }
 
 export interface RetargetSuccess {
   ok: true;
   pairId: string;
   outputBuffer: ArrayBuffer;
+  outputFormat: "glb" | "fbx";
+  outputPreviewBuffer?: ArrayBuffer | null;
   mapping: MappingPlan;
   report: RetargetReport;
   telemetry: ConversionTelemetry;

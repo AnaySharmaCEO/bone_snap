@@ -2,6 +2,14 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { BoneMappingEntry, JointDot, SceneInspection } from "../types/boneSnap";
+import {
+  buildSkinlessJointHelpers,
+  buildStudioLights,
+  computeObjectWorldBounds,
+  disposeObjectTree,
+  extractNodeMap,
+  type StudioAppearance,
+} from "./stageHelpers";
 
 export type ViewportId = "source" | "target" | "result" | "modal";
 
@@ -12,6 +20,14 @@ export interface PlaybackState {
   hasAnimation: boolean;
   clipNames: string[];
   activeClipIndex: number;
+  speed: number;
+}
+
+export interface ViewportLoadResult {
+  rawHeightM: number;
+  displayScale: number;
+  wasDisplayNormalized: boolean;
+  isSkinless: boolean;
 }
 
 export interface ModalHoverInfo {
@@ -26,6 +42,9 @@ interface ViewportSlot {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls | null;
+  prodGround: THREE.Group;
+  debugGround: THREE.Group;
+  displayNormGroup: THREE.Group;
   modelGroup: THREE.Group;
   helperGroup: THREE.Group;
   mixer: THREE.AnimationMixer | null;
@@ -36,6 +55,7 @@ interface ViewportSlot {
   playing: boolean;
   showSkeleton: boolean;
   showTriads: boolean;
+  isSkinless: boolean;
   nodeMap: Map<number, THREE.Object3D>;
   defaultCamPos: THREE.Vector3;
   defaultTarget: THREE.Vector3;
@@ -72,100 +92,48 @@ interface ModalState {
   onHoverDot?: (info: ModalHoverInfo | null) => void;
 }
 
-const ARC_SEGMENTS = 20;
-
-function disposeObjectTree(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const asAny = obj as {
-      geometry?: THREE.BufferGeometry;
-      material?: THREE.Material | THREE.Material[];
-    };
-    if (asAny.geometry) {
-      asAny.geometry.dispose();
-    }
-    if (asAny.material) {
-      const mats = Array.isArray(asAny.material) ? asAny.material : [asAny.material];
-      for (const m of mats) {
-        const texKeys = ["map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap"] as const;
-        for (const k of texKeys) {
-          const maybeTex = (m as unknown as Record<string, unknown>)[k];
-          if (maybeTex instanceof THREE.Texture) {
-            maybeTex.dispose();
-          }
-        }
-        m.dispose();
-      }
-    }
-  });
-}
-
-function buildStudioLights(scene: THREE.Scene, withGrid = true): void {
-  const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 1.35);
-  scene.add(hemi);
-
-  const key = new THREE.DirectionalLight(0xfffbeb, 2.2);
-  key.position.set(2.8, 4.4, 3.6);
-  scene.add(key);
-
-  const rim = new THREE.DirectionalLight(0x38bdf8, 1.05);
-  rim.position.set(-3.2, 2.6, -3.4);
-  scene.add(rim);
-
-  if (withGrid) {
-    const grid = new THREE.GridHelper(4.4, 16, 0x334155, 0x182234);
-    grid.position.y = 0.001;
-    scene.add(grid);
-
-    const discGeo = new THREE.CircleGeometry(1.15, 48);
-    discGeo.rotateX(-Math.PI / 2);
-    const discMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.9,
-      metalness: 0.1,
-      transparent: true,
-      opacity: 0.55,
-    });
-    const disc = new THREE.Mesh(discGeo, discMat);
-    scene.add(disc);
-  }
-}
-
-function extractNodeMap(gltf: GLTF): Map<number, THREE.Object3D> {
-  const map = new Map<number, THREE.Object3D>();
-  const parserAny = gltf.parser as unknown as {
-    associations?: Map<THREE.Object3D, { nodes?: number }>;
-  };
-  if (parserAny?.associations) {
-    for (const [obj, assoc] of parserAny.associations.entries()) {
-      if (typeof assoc?.nodes === "number" && obj instanceof THREE.Object3D) {
-        if (!map.has(assoc.nodes)) {
-          map.set(assoc.nodes, obj);
-        }
-      }
-    }
-  }
-  return map;
-}
+const ARC_SEGMENTS = 24;
+const TARGET_BLUE_HEX = 0x6aa8ff;
+const SOURCE_AMBER_HEX = 0xffb454;
+const MINT_HEX = 0x5eead4;
 
 export class ScissorStageManager {
   readonly canvas: HTMLCanvasElement;
   private renderer: THREE.WebGLRenderer;
   private loader = new GLTFLoader();
   private viewports = new Map<ViewportId, ViewportSlot>();
+  private activeViewportIds: Exclude<ViewportId, "modal">[] = ["source", "target", "result"];
   private modalOpen = false;
   private modalState: ModalState;
+  private studioAppearance: StudioAppearance = "production";
+  private playbackSpeed = 1;
+  private compareLinkedCameras = false;
+  private isSyncingCamera = false;
+  private syncSlots: ("source" | "result")[] | null = null;
+  private intersectionObs: IntersectionObserver | null = null;
+  private intersectingEls = new Set<Element>();
+  private docHidden = typeof document !== "undefined" ? document.hidden : false;
   private rafId = 0;
   private clock = new THREE.Clock();
   private raycaster = new THREE.Raycaster();
   private pointerDownPos = new THREE.Vector2();
-  private sharedSphereGeo = new THREE.SphereGeometry(0.024, 14, 14);
-  private sharedRingGeo = new THREE.TorusGeometry(0.04, 0.0045, 8, 24);
+  private sharedSphereGeo = new THREE.SphereGeometry(0.025, 14, 14);
+  private sharedRingGeo = new THREE.TorusGeometry(0.042, 0.005, 8, 24);
   private targetRingMesh: THREE.Mesh;
   private candidateRings: THREE.Mesh[] = [];
   private tmpV1 = new THREE.Vector3();
   private tmpMid = new THREE.Vector3();
   private tmpCurve = new THREE.QuadraticBezierCurve3();
+  private lastUiSync = 0;
   private disposed = false;
+
+  private readonly onVisibilityChange = () => {
+    this.docHidden = document.hidden;
+    if (!this.docHidden) {
+      this.clock.getDelta();
+      this.ensureLoopRunning();
+    }
+  };
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -175,89 +143,57 @@ export class ScissorStageManager {
       alpha: true,
       powerPreference: "high-performance",
     });
+    this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
-    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.toneMappingExposure = 1.08;
 
-    for (const id of ["source", "target", "result", "modal"] as ViewportId[]) {
-      const scene = new THREE.Scene();
-      scene.background = new THREE.Color(id === "modal" ? 0x070b13 : 0x0b101b);
-      buildStudioLights(scene, true);
-      if (id === "modal") {
-        // Wider subtle floor grid for side-by-side canonical inspection
-        const wideGrid = new THREE.GridHelper(6.4, 24, 0x2a384e, 0x131b2b);
-        wideGrid.position.y = 0.002;
-        scene.add(wideGrid);
-      }
-
-      const camera = new THREE.PerspectiveCamera(40, 1, 0.04, 80);
-      const defaultTarget = new THREE.Vector3(0, 0.85, 0);
-      const defaultCamPos =
-        id === "modal" ? new THREE.Vector3(0, 1.35, 3.65) : new THREE.Vector3(0.95, 1.28, 2.55);
-      camera.position.copy(defaultCamPos);
-      camera.lookAt(defaultTarget);
-
-      const modelGroup = new THREE.Group();
-      const helperGroup = new THREE.Group();
-      scene.add(modelGroup);
-      scene.add(helperGroup);
-
-      this.viewports.set(id, {
-        id,
-        element: null,
-        scene,
-        camera,
-        controls: null,
-        modelGroup,
-        helperGroup,
-        mixer: null,
-        actions: [],
-        activeAction: null,
-        clips: [],
-        activeClipIndex: 0,
-        playing: id !== "target",
-        showSkeleton: false,
-        showTriads: false,
-        nodeMap: new Map(),
-        defaultCamPos,
-        defaultTarget,
-      });
+    for (const id of ["source", "target", "result", "modal"] as const) {
+      this.viewports.set(id, this.createSlot(id));
     }
 
-    const modalSlot = this.viewports.get("modal")!;
+    const modalScene = this.viewports.get("modal")!.scene;
     const targetOffsetGroup = new THREE.Group();
     const sourceOffsetGroup = new THREE.Group();
     const targetNormGroup = new THREE.Group();
     const sourceNormGroup = new THREE.Group();
-    targetOffsetGroup.position.set(-0.82, 0, 0);
-    sourceOffsetGroup.position.set(0.82, 0, 0);
     targetOffsetGroup.add(targetNormGroup);
     sourceOffsetGroup.add(sourceNormGroup);
-    modalSlot.modelGroup.add(targetOffsetGroup);
-    modalSlot.modelGroup.add(sourceOffsetGroup);
 
     const targetDotsGroup = new THREE.Group();
     const sourceDotsGroup = new THREE.Group();
     const arcsGroup = new THREE.Group();
-    modalSlot.helperGroup.add(targetDotsGroup);
-    modalSlot.helperGroup.add(sourceDotsGroup);
-    modalSlot.helperGroup.add(arcsGroup);
+    modalScene.add(targetOffsetGroup, sourceOffsetGroup, targetDotsGroup, sourceDotsGroup, arcsGroup);
 
     this.targetRingMesh = new THREE.Mesh(
       this.sharedRingGeo,
-      new THREE.MeshBasicMaterial({ color: 0x34d399, depthTest: false, transparent: true, opacity: 0.95 })
+      new THREE.MeshBasicMaterial({
+        color: MINT_HEX,
+        side: THREE.DoubleSide,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.98,
+      })
     );
     this.targetRingMesh.visible = false;
-    modalSlot.helperGroup.add(this.targetRingMesh);
+    this.targetRingMesh.renderOrder = 30;
+    modalScene.add(this.targetRingMesh);
 
     for (let i = 0; i < 3; i++) {
       const ring = new THREE.Mesh(
         this.sharedRingGeo,
-        new THREE.MeshBasicMaterial({ color: 0xfde047, depthTest: false, transparent: true, opacity: 0.85 })
+        new THREE.MeshBasicMaterial({
+          color: SOURCE_AMBER_HEX,
+          side: THREE.DoubleSide,
+          depthTest: false,
+          transparent: true,
+          opacity: 0.94 - i * 0.14,
+        })
       );
       ring.visible = false;
-      modalSlot.helperGroup.add(ring);
+      ring.renderOrder = 29;
+      ring.scale.setScalar(1.16 - i * 0.11);
+      modalScene.add(ring);
       this.candidateRings.push(ring);
     }
 
@@ -289,17 +225,206 @@ export class ScissorStageManager {
       hoverDot: null,
     };
 
-    this.clock.start();
-    this.startLoop();
+    if (typeof IntersectionObserver !== "undefined") {
+      this.intersectionObs = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              this.intersectingEls.add(entry.target);
+            } else {
+              this.intersectingEls.delete(entry.target);
+            }
+          }
+          if (this.intersectingEls.size > 0) {
+            this.clock.getDelta();
+            this.ensureLoopRunning();
+          }
+        },
+        { threshold: 0.01 }
+      );
+    }
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
+    }
+
+    this.bindModalPicking();
+    this.ensureLoopRunning();
   }
+
+  private createSlot(id: ViewportId): ViewportSlot {
+    const scene = new THREE.Scene();
+    const { prodGround, debugGround } = buildStudioLights(
+      scene,
+      id === "modal" ? "none" : this.studioAppearance
+    );
+
+    const camera = new THREE.PerspectiveCamera(id === "modal" ? 36 : 38, 1, 0.02, 240);
+    const defaultCamPos =
+      id === "modal" ? new THREE.Vector3(0, 1.08, 3.3) : new THREE.Vector3(1.1, 1.25, 2.75);
+    const defaultTarget =
+      id === "modal" ? new THREE.Vector3(0, 0.92, 0) : new THREE.Vector3(0, 0.88, 0);
+    camera.position.copy(defaultCamPos);
+
+    const displayNormGroup = new THREE.Group();
+    const modelGroup = new THREE.Group();
+    const helperGroup = new THREE.Group();
+    displayNormGroup.add(modelGroup);
+    scene.add(displayNormGroup);
+    scene.add(helperGroup);
+
+    return {
+      id,
+      element: null,
+      scene,
+      camera,
+      controls: null,
+      prodGround,
+      debugGround,
+      displayNormGroup,
+      modelGroup,
+      helperGroup,
+      mixer: null,
+      actions: [],
+      activeAction: null,
+      clips: [],
+      activeClipIndex: 0,
+      playing: true,
+      showSkeleton: false,
+      showTriads: false,
+      isSkinless: false,
+      nodeMap: new Map(),
+      defaultCamPos,
+      defaultTarget,
+    };
+  }
+
+  setStudioAppearance(mode: StudioAppearance): void {
+    this.studioAppearance = mode;
+    for (const [id, slot] of this.viewports.entries()) {
+      if (id === "modal") continue;
+      slot.prodGround.visible = mode === "production";
+      slot.debugGround.visible = mode === "debug";
+    }
+  }
+
+  setActiveViewports(ids: Exclude<ViewportId, "modal">[]): void {
+    this.activeViewportIds = ids.length > 0 ? ids : ["result"];
+  }
+
+  setCompareLinkedCameras(linked: boolean): void {
+    this.compareLinkedCameras = linked;
+    if (linked) {
+      const src = this.viewports.get("source");
+      const res = this.viewports.get("result");
+      if (src?.controls && res?.controls) {
+        this.mirrorCamera(src, res);
+      }
+    }
+  }
+
+  setSyncSlots(slots: ("source" | "result")[] | null): void {
+    this.syncSlots = slots;
+  }
+
+  private mirrorCamera(fromSlot: ViewportSlot, toSlot: ViewportSlot): void {
+    if (this.isSyncingCamera || !fromSlot.controls || !toSlot.controls) return;
+    this.isSyncingCamera = true;
+    toSlot.camera.position.copy(fromSlot.camera.position);
+    toSlot.camera.quaternion.copy(fromSlot.camera.quaternion);
+    toSlot.controls.target.copy(fromSlot.controls.target);
+    toSlot.controls.update();
+    this.isSyncingCamera = false;
+  }
+
+  private bindModalPicking(): void {
+    const updateHover = (clientX: number, clientY: number) => {
+      if (!this.modalOpen || !this.modalState.pickableMeshes.length) return;
+      const modalEl = this.viewports.get("modal")?.element;
+      const modalCam = this.viewports.get("modal")?.camera;
+      if (!modalEl || !modalCam) return;
+
+      const rect = modalEl.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1) return;
+      const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+      if (Math.abs(ndcX) > 1 || Math.abs(ndcY) > 1) return;
+
+      this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), modalCam);
+      const hits = this.raycaster.intersectObjects(this.modalState.pickableMeshes, false);
+      const hitObj = hits[0]?.object;
+      const next: ModalHoverInfo | null = hitObj
+        ? (hitObj.userData as ModalHoverInfo)
+        : null;
+      const prev = this.modalState.hoverDot;
+      if (
+        prev?.side !== next?.side ||
+        prev?.nodeIndex !== next?.nodeIndex
+      ) {
+        this.modalState.hoverDot = next;
+        this.modalState.onHoverDot?.(next);
+      }
+    };
+
+    const onPointerDown = (ev: PointerEvent) => {
+      if (!this.modalOpen) return;
+      this.pointerDownPos.set(ev.clientX, ev.clientY);
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      updateHover(ev.clientX, ev.clientY);
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (!this.modalOpen || ev.button !== 0) return;
+      const moved = Math.hypot(
+        ev.clientX - this.pointerDownPos.x,
+        ev.clientY - this.pointerDownPos.y
+      );
+      if (moved > 6) return;
+      const modalEl = this.viewports.get("modal")?.element;
+      const modalCam = this.viewports.get("modal")?.camera;
+      if (!modalEl || !modalCam) return;
+      const rect = modalEl.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1) return;
+      const ndcX = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      if (Math.abs(ndcX) > 1 || Math.abs(ndcY) > 1) return;
+      this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), modalCam);
+      const hits = this.raycaster.intersectObjects(this.modalState.pickableMeshes, false);
+      const hit = hits[0]?.object;
+      if (hit) {
+        const info = hit.userData as ModalHoverInfo;
+        this.modalState.onSelectDot?.(info.side, info.nodeIndex);
+      }
+    };
+
+    const modalEl = () => this.viewports.get("modal")?.element;
+    // Listen on window because canvas is pointer-events-none in scissor overlay mode
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    this._unbindWindowListeners = () => {
+      void modalEl;
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+    };
+  }
+
+  private _unbindWindowListeners: () => void = () => {};
 
   setModalOpen(open: boolean): void {
     this.modalOpen = open;
     if (!open && this.modalState.liveTestActive) {
       this.modalState.liveTestActive = false;
-      this.modalState.targetMixer?.stopAllAction();
-      this.modalState.sourceMixer?.stopAllAction();
     }
+    for (const [id, slot] of this.viewports.entries()) {
+      if (slot.controls) {
+        slot.controls.enabled = id === "modal" ? open : !open;
+      }
+    }
+    this.ensureLoopRunning();
   }
 
   attachViewport(
@@ -312,10 +437,12 @@ export class ScissorStageManager {
     }
   ): () => void {
     const slot = this.viewports.get(id)!;
-    if (slot.controls) {
-      slot.controls.dispose();
-      slot.controls = null;
+    if (slot.element && this.intersectionObs) {
+      this.intersectionObs.unobserve(slot.element);
+      this.intersectingEls.delete(slot.element);
     }
+    slot.controls?.dispose();
+    slot.controls = null;
     slot.element = element;
     slot.onPlaybackChange = callbacks?.onPlaybackChange;
 
@@ -324,51 +451,39 @@ export class ScissorStageManager {
       this.modalState.onHoverDot = callbacks?.onHoverDot;
     }
 
-    if (!element) return () => {};
+    if (element) {
+      if (this.intersectionObs) {
+        this.intersectionObs.observe(element);
+        this.intersectingEls.add(element);
+      }
+      const controls = new OrbitControls(slot.camera, element);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.08;
+      controls.minDistance = 0.45;
+      controls.maxDistance = 30;
+      controls.target.copy(slot.defaultTarget);
+      controls.enabled = id === "modal" ? this.modalOpen : !this.modalOpen;
+      controls.update();
 
-    const controls = new OrbitControls(slot.camera, element);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.target.copy(slot.defaultTarget);
-    controls.minDistance = 0.4;
-    controls.maxDistance = 12;
-    controls.update();
-    slot.controls = controls;
-
-    const cleanupListeners: Array<() => void> = [];
-    if (id === "modal") {
-      const onDown = (ev: PointerEvent) => {
-        this.pointerDownPos.set(ev.clientX, ev.clientY);
-      };
-      const onMove = (ev: PointerEvent) => {
-        if (!this.modalOpen) return;
-        const hit = this.pickModalDot(ev, element);
-        this.modalState.hoverDot = hit;
-        element.style.cursor = hit ? "pointer" : "grab";
-        this.modalState.onHoverDot?.(hit);
-      };
-      const onUp = (ev: PointerEvent) => {
-        if (!this.modalOpen) return;
-        const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
-        if (dist > 6) return;
-        const hit = this.pickModalDot(ev, element);
-        if (hit) {
-          this.modalState.onSelectDot?.(hit.side, hit.nodeIndex);
-        }
-      };
-      element.addEventListener("pointerdown", onDown);
-      element.addEventListener("pointermove", onMove);
-      element.addEventListener("pointerup", onUp);
-      cleanupListeners.push(() => {
-        element.removeEventListener("pointerdown", onDown);
-        element.removeEventListener("pointermove", onMove);
-        element.removeEventListener("pointerup", onUp);
-      });
+      if (id === "source" || id === "result") {
+        controls.addEventListener("change", () => {
+          if (!this.compareLinkedCameras || this.isSyncingCamera) return;
+          const sibling = this.viewports.get(id === "source" ? "result" : "source");
+          if (sibling) {
+            this.mirrorCamera(slot, sibling);
+          }
+        });
+      }
+      slot.controls = controls;
+      this.ensureLoopRunning();
     }
 
     return () => {
-      for (const fn of cleanupListeners) fn();
       if (slot.element === element) {
+        if (element && this.intersectionObs) {
+          this.intersectionObs.unobserve(element);
+          this.intersectingEls.delete(element);
+        }
         slot.controls?.dispose();
         slot.controls = null;
         slot.element = null;
@@ -376,31 +491,9 @@ export class ScissorStageManager {
     };
   }
 
-  private pickModalDot(ev: PointerEvent, element: HTMLElement): ModalHoverInfo | null {
-    const slot = this.viewports.get("modal")!;
-    const rect = element.getBoundingClientRect();
-    if (rect.width <= 1 || rect.height <= 1) return null;
-    const ndc = new THREE.Vector2(
-      ((ev.clientX - rect.left) / rect.width) * 2 - 1,
-      -(((ev.clientY - rect.top) / rect.height) * 2 - 1)
-    );
-    this.raycaster.setFromCamera(ndc, slot.camera);
-    const hits = this.raycaster.intersectObjects(this.modalState.pickableMeshes, false);
-    if (hits.length === 0) return null;
-    const data = hits[0].object.userData as Partial<ModalHoverInfo>;
-    if ((data.side === "target" || data.side === "source") && typeof data.nodeIndex === "number") {
-      return {
-        side: data.side,
-        nodeIndex: data.nodeIndex,
-        name: data.name ?? `Joint #${data.nodeIndex}`,
-      };
-    }
-    return null;
-  }
-
   private parseGLB(buffer: ArrayBuffer): Promise<GLTF> {
     return new Promise((resolve, reject) => {
-      this.loader.parse(buffer, "", resolve, (err) => reject(err));
+      this.loader.parse(buffer, "", resolve, reject);
     });
   }
 
@@ -410,91 +503,143 @@ export class ScissorStageManager {
     slot.actions = [];
     slot.activeAction = null;
     slot.clips = [];
+    slot.activeClipIndex = 0;
     slot.nodeMap.clear();
+
     while (slot.modelGroup.children.length > 0) {
-      const child = slot.modelGroup.children[0];
-      slot.modelGroup.remove(child);
-      disposeObjectTree(child);
+      const ch = slot.modelGroup.children[0];
+      slot.modelGroup.remove(ch);
+      disposeObjectTree(ch);
     }
     while (slot.helperGroup.children.length > 0) {
-      const child = slot.helperGroup.children[0];
-      slot.helperGroup.remove(child);
-      disposeObjectTree(child);
+      const ch = slot.helperGroup.children[0];
+      slot.helperGroup.remove(ch);
+      disposeObjectTree(ch);
     }
+    slot.displayNormGroup.position.set(0, 0, 0);
+    slot.displayNormGroup.scale.setScalar(1);
+  }
+
+  clearViewport(id: Exclude<ViewportId, "modal">): void {
+    const slot = this.viewports.get(id);
+    if (!slot) return;
+    this.clearSlotContent(slot);
+    slot.onPlaybackChange?.(this.getPlaybackState(id));
   }
 
   async loadHeroGLB(
     id: Exclude<ViewportId, "modal">,
     buffer: ArrayBuffer,
-    options?: { autoPlay?: boolean; clipIndex?: number }
-  ): Promise<PlaybackState> {
+    options?: {
+      autoPlay?: boolean;
+      clipIndex?: number;
+      normalizeDisplay?: boolean;
+      tintHex?: number;
+    }
+  ): Promise<ViewportLoadResult> {
     const slot = this.viewports.get(id)!;
     const gltf = await this.parseGLB(buffer);
-    if (this.disposed) return this.getPlaybackState(id);
+    if (this.disposed) {
+      disposeObjectTree(gltf.scene);
+      return { rawHeightM: 0, displayScale: 1, wasDisplayNormalized: false, isSkinless: false };
+    }
 
     this.clearSlotContent(slot);
     slot.modelGroup.add(gltf.scene);
     slot.nodeMap = extractNodeMap(gltf);
-    slot.clips = gltf.animations ?? [];
-    slot.activeClipIndex = Math.min(options?.clipIndex ?? 0, Math.max(0, slot.clips.length - 1));
-    slot.playing = options?.autoPlay ?? id !== "target";
 
-    if (slot.clips.length > 0) {
-      slot.mixer = new THREE.AnimationMixer(gltf.scene);
-      slot.actions = slot.clips.map((clip) => slot.mixer!.clipAction(clip));
-      const action = slot.actions[slot.activeClipIndex];
-      if (action) {
-        action.reset().play();
-        slot.activeAction = action;
-        if (!slot.playing) {
-          action.paused = true;
-          slot.mixer.update(0);
-        }
+    // Measure raw bounds cleanly across both meshes & bones (supports skinless & 150m rigs)
+    const rawBox = computeObjectWorldBounds(gltf.scene);
+    const rawSize = new THREE.Vector3();
+    rawBox.getSize(rawSize);
+    const rawHeightM = Math.max(rawSize.y, 1e-4);
+    const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z, 1e-4);
+
+    // SCALE-A visual display normalization for abnormal (<0.5m or >3.0m) rigs
+    const shouldNormalize =
+      options?.normalizeDisplay !== false && (rawHeightM > 3.0 || rawHeightM < 0.5 || maxDim > 3.8);
+    const displayScale = shouldNormalize ? 1.75 / rawHeightM : 1.0;
+
+    slot.displayNormGroup.scale.setScalar(displayScale);
+    slot.displayNormGroup.updateMatrixWorld(true);
+
+    // Recompute normalized bounds and ground character cleanly on Y = 0
+    const scaledBox = computeObjectWorldBounds(slot.displayNormGroup);
+    const scaledCenter = new THREE.Vector3();
+    const scaledSize = new THREE.Vector3();
+    scaledBox.getCenter(scaledCenter);
+    scaledBox.getSize(scaledSize);
+
+    slot.displayNormGroup.position.set(-scaledCenter.x, -scaledBox.min.y, -scaledCenter.z);
+    slot.displayNormGroup.updateMatrixWorld(true);
+
+    const frameH = Math.max(scaledSize.y, 0.8);
+    const frameSpan = Math.max(scaledSize.x, scaledSize.y, scaledSize.z, 1.0);
+
+    // Dynamic camera frustum + OrbitControls distance bounds prevent giant/tiny model clipping
+    slot.camera.near = Math.max(0.01, frameSpan * 0.008);
+    slot.camera.far = Math.max(160, frameSpan * 240);
+    slot.camera.updateProjectionMatrix();
+
+    slot.defaultTarget.set(0, frameH * 0.52, 0);
+    slot.defaultCamPos.set(frameSpan * 0.62, frameH * 0.72, frameSpan * 1.55);
+    slot.camera.position.copy(slot.defaultCamPos);
+
+    if (slot.controls) {
+      slot.controls.minDistance = Math.max(0.2, frameSpan * 0.25);
+      slot.controls.maxDistance = Math.max(18, frameSpan * 14);
+      slot.controls.target.copy(slot.defaultTarget);
+      slot.controls.update();
+    }
+
+    // Skinless rigs automatically render stylized glowing joints so Mixamo clips never appear blank
+    const skinlessColor =
+      options?.tintHex ??
+      (id === "source" ? SOURCE_AMBER_HEX : id === "target" ? TARGET_BLUE_HEX : MINT_HEX);
+    const skinlessInfo = buildSkinlessJointHelpers(gltf.scene, skinlessColor);
+    slot.isSkinless = !skinlessInfo.hasMeshes;
+
+    if (gltf.animations.length > 0) {
+      const mixer = new THREE.AnimationMixer(gltf.scene);
+      slot.mixer = mixer;
+      slot.clips = gltf.animations;
+      slot.actions = gltf.animations.map((c) => {
+        const act = mixer.clipAction(c);
+        act.timeScale = this.playbackSpeed;
+        return act;
+      });
+      const idx = Math.min(Math.max(options?.clipIndex ?? 0, 0), slot.actions.length - 1);
+      slot.activeClipIndex = idx;
+      slot.activeAction = slot.actions[idx];
+      slot.activeAction.play();
+      slot.playing = options?.autoPlay ?? gltf.animations.length > 0;
+      slot.activeAction.paused = !slot.playing;
+    } else {
+      slot.playing = false;
+    }
+
+    this.rebuildSlotHelpers(slot);
+    slot.onPlaybackChange?.(this.getPlaybackState(id));
+    this.ensureLoopRunning();
+
+    return {
+      rawHeightM,
+      displayScale,
+      wasDisplayNormalized: shouldNormalize,
+      isSkinless: slot.isSkinless,
+    };
+  }
+
+  resetCamera(id?: ViewportId): void {
+    const targets: ViewportId[] = id ? [id] : [...this.viewports.keys()];
+    for (const vid of targets) {
+      const slot = this.viewports.get(vid);
+      if (!slot) continue;
+      slot.camera.position.copy(slot.defaultCamPos);
+      if (slot.controls) {
+        slot.controls.target.copy(slot.defaultTarget);
+        slot.controls.update();
       }
-    }
-
-    this.frameObject(slot, gltf.scene);
-    this.rebuildHeroHelpers(slot);
-    const pb = this.getPlaybackState(id);
-    slot.onPlaybackChange?.(pb);
-    return pb;
-  }
-
-  private frameObject(slot: ViewportSlot, root: THREE.Object3D): void {
-    root.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(root);
-    if (box.isEmpty()) {
-      slot.defaultTarget.set(0, 0.85, 0);
-      slot.defaultCamPos.set(0.95, 1.28, 2.55);
-    } else {
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z, 0.4);
-      const dist = maxDim * 1.85;
-      slot.defaultTarget.copy(center);
-      slot.defaultCamPos.set(
-        center.x + dist * 0.42,
-        center.y + maxDim * 0.18,
-        center.z + dist * 0.92
-      );
-    }
-    slot.camera.position.copy(slot.defaultCamPos);
-    if (slot.controls) {
-      slot.controls.target.copy(slot.defaultTarget);
-      slot.controls.update();
-    } else {
-      slot.camera.lookAt(slot.defaultTarget);
-    }
-  }
-
-  resetCamera(id: ViewportId): void {
-    const slot = this.viewports.get(id)!;
-    slot.camera.position.copy(slot.defaultCamPos);
-    if (slot.controls) {
-      slot.controls.target.copy(slot.defaultTarget);
-      slot.controls.update();
-    } else {
-      slot.camera.lookAt(slot.defaultTarget);
     }
   }
 
@@ -502,42 +647,45 @@ export class ScissorStageManager {
     const slot = this.viewports.get(id)!;
     slot.showSkeleton = showSkeleton;
     slot.showTriads = showTriads;
-    this.rebuildHeroHelpers(slot);
+    this.rebuildSlotHelpers(slot);
   }
 
-  private rebuildHeroHelpers(slot: ViewportSlot): void {
-    // Remove previous bone-attached AxesHelpers safely
-    const toRemove: THREE.Object3D[] = [];
-    slot.modelGroup.traverse((obj) => {
-      if (obj.userData.__boneSnapTriad) toRemove.push(obj);
-    });
-    for (const obj of toRemove) {
-      obj.parent?.remove(obj);
-      disposeObjectTree(obj);
-    }
+  private rebuildSlotHelpers(slot: ViewportSlot): void {
     while (slot.helperGroup.children.length > 0) {
-      const child = slot.helperGroup.children[0];
-      slot.helperGroup.remove(child);
-      disposeObjectTree(child);
+      const ch = slot.helperGroup.children[0];
+      slot.helperGroup.remove(ch);
+      disposeObjectTree(ch);
     }
 
     const root = slot.modelGroup.children[0];
     if (!root) return;
 
-    root.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(root);
-    const h = Math.max(box.isEmpty() ? 1.5 : box.getSize(new THREE.Vector3()).y, 0.4);
+    // Remove previous triad helpers attached to bones
+    const toRemove: THREE.Object3D[] = [];
+    root.traverse((obj) => {
+      if (obj.userData?.__boneSnapTriad) toRemove.push(obj);
+    });
+    for (const r of toRemove) r.parent?.remove(r);
 
-    if (slot.showSkeleton) {
+    // Always render skeleton lines when showSkeleton is enabled OR rig is skinless
+    if (slot.showSkeleton || slot.isSkinless) {
       const skelHelper = new THREE.SkeletonHelper(root);
-      const mats = Array.isArray(skelHelper.material) ? skelHelper.material : [skelHelper.material];
+      const mats = Array.isArray(skelHelper.material)
+        ? skelHelper.material
+        : [skelHelper.material];
+      const lineColor =
+        slot.id === "source"
+          ? SOURCE_AMBER_HEX
+          : slot.id === "target"
+            ? TARGET_BLUE_HEX
+            : MINT_HEX;
       for (const m of mats) {
-        if (m instanceof THREE.LineBasicMaterial) {
-          m.color.setHex(slot.id === "source" ? 0xfbbf24 : slot.id === "target" ? 0x34d399 : 0x22d3ee);
-          m.depthTest = false;
-          m.transparent = true;
-          m.opacity = 0.85;
+        if ("color" in m) {
+          (m as THREE.LineBasicMaterial).color.setHex(lineColor);
         }
+        m.transparent = true;
+        m.opacity = slot.showSkeleton ? 0.92 : 0.78;
+        m.depthTest = false;
       }
       skelHelper.renderOrder = 10;
       slot.helperGroup.add(skelHelper);
@@ -546,11 +694,10 @@ export class ScissorStageManager {
     if (slot.showTriads) {
       root.traverse((obj) => {
         if (obj instanceof THREE.Bone) {
-          // Compensate for ancestor armature scaling (e.g. 0.01 wrapper)
           const ws = new THREE.Vector3();
           obj.getWorldScale(ws);
           const avgScale = Math.max((Math.abs(ws.x) + Math.abs(ws.y) + Math.abs(ws.z)) / 3, 1e-4);
-          const triadSize = (h * 0.055) / avgScale;
+          const triadSize = 0.095 / avgScale;
           const triad = new THREE.AxesHelper(triadSize);
           triad.userData.__boneSnapTriad = true;
           const mats = Array.isArray(triad.material) ? triad.material : [triad.material];
@@ -576,6 +723,7 @@ export class ScissorStageManager {
       hasAnimation: slot.clips.length > 0,
       clipNames: slot.clips.map((c, idx) => c.name || `Clip ${idx + 1}`),
       activeClipIndex: slot.activeClipIndex,
+      speed: this.playbackSpeed,
     };
   }
 
@@ -588,12 +736,34 @@ export class ScissorStageManager {
     slot.onPlaybackChange?.(this.getPlaybackState(id));
   }
 
+  setPlaybackSpeed(speed: number): void {
+    this.playbackSpeed = speed;
+    for (const [id, slot] of this.viewports.entries()) {
+      if (id === "modal") continue;
+      for (const act of slot.actions) {
+        act.timeScale = speed;
+      }
+      slot.onPlaybackChange?.(this.getPlaybackState(id));
+    }
+  }
+
+  seekTime(id: Exclude<ViewportId, "modal">, timeSec: number): void {
+    const slot = this.viewports.get(id);
+    if (!slot || !slot.activeAction) return;
+    const dur = Math.max(slot.activeAction.getClip().duration, 1e-6);
+    const clamped = ((timeSec % dur) + dur) % dur;
+    slot.activeAction.time = clamped;
+    slot.mixer?.update(0);
+    slot.onPlaybackChange?.(this.getPlaybackState(id));
+  }
+
   selectClip(id: Exclude<ViewportId, "modal">, clipIndex: number): void {
     const slot = this.viewports.get(id)!;
     if (clipIndex < 0 || clipIndex >= slot.actions.length) return;
     slot.activeAction?.stop();
     slot.activeClipIndex = clipIndex;
     slot.activeAction = slot.actions[clipIndex];
+    slot.activeAction.timeScale = this.playbackSpeed;
     slot.activeAction.reset().play();
     slot.activeAction.paused = !slot.playing;
     slot.onPlaybackChange?.(this.getPlaybackState(id));
@@ -620,8 +790,9 @@ export class ScissorStageManager {
     this.modalState.entries = entries;
     this.modalState.selectedTargetNode = selectedTargetNode;
 
-    this.applyTranslucentMaterial(srcGltf.scene, 0xf59e0b);
-    this.applyTranslucentMaterial(tgtGltf.scene, 0x38bdf8);
+    // Exact spec colors: Source Amber #FFB454, Target Blue #6AA8FF
+    this.applyTranslucentMaterial(srcGltf.scene, SOURCE_AMBER_HEX);
+    this.applyTranslucentMaterial(tgtGltf.scene, TARGET_BLUE_HEX);
 
     this.applyCanonicalMatrix(this.modalState.sourceNormGroup, sourceInspection.canonicalMatrix);
     this.applyCanonicalMatrix(this.modalState.targetNormGroup, targetInspection.canonicalMatrix);
@@ -670,7 +841,7 @@ export class ScissorStageManager {
         this.modalState.targetNormGroup.remove(this.modalState.targetModelScene);
         disposeObjectTree(this.modalState.targetModelScene);
       }
-      this.applyTranslucentMaterial(previewGltf.scene, 0x10b981);
+      this.applyTranslucentMaterial(previewGltf.scene, TARGET_BLUE_HEX);
       this.modalState.targetNormGroup.add(previewGltf.scene);
       this.modalState.targetModelScene = previewGltf.scene;
       this.modalState.targetNodeMap = extractNodeMap(previewGltf);
@@ -690,7 +861,7 @@ export class ScissorStageManager {
   setModalGhostOverlay(ghost: boolean): void {
     this.modalState.ghostOverlay = ghost;
     this.updateModalOffsets();
-    const opacity = ghost ? 0.16 : 0.26;
+    const opacity = ghost ? 0.16 : 0.28;
     for (const grp of [this.modalState.targetNormGroup, this.modalState.sourceNormGroup]) {
       grp.traverse((obj) => {
         if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
@@ -717,49 +888,52 @@ export class ScissorStageManager {
       selectedEntry.candidates.slice(0, 3).forEach((c, idx) => candidateRank.set(c.sourceNodeIndex, idx));
     }
 
-    // Update target dot colors + selection ring
+    // Target dots: #6AA8FF Blue base, White #FFFFFF selected with Mint ring, Rose if unmapped
     for (const [nodeIdx, mesh] of this.modalState.targetDotMeshes.entries()) {
       const mat = mesh.material as THREE.MeshBasicMaterial;
       const entry = targetByNode.get(nodeIdx);
       const isSelected = nodeIdx === selectedTargetNode;
       if (isSelected) {
         mat.color.setHex(0xffffff);
-        mesh.scale.setScalar(1.38);
+        mat.opacity = 1.0;
+        mesh.scale.setScalar(1.42);
       } else if (entry && entry.sourceNodeIndex !== null) {
-        mat.color.setHex(entry.confidence < 0.55 ? 0xfbbf24 : 0x10b981);
+        mat.color.setHex(entry.confidence < 0.55 ? 0xfbbf24 : TARGET_BLUE_HEX);
+        mat.opacity = 0.94;
         mesh.scale.setScalar(1.0);
       } else {
         mat.color.setHex(0xf43f5e);
-        mesh.scale.setScalar(1.08);
+        mat.opacity = 0.96;
+        mesh.scale.setScalar(1.1);
       }
     }
 
-    // Update source dot colors + Top-3 candidate rings
+    // Source dots: #FFB454 Amber base, #5EEAD4 Mint if mapped to selected, Top-3 Amber highlight rings
     for (const ring of this.candidateRings) ring.visible = false;
     for (const [nodeIdx, mesh] of this.modalState.sourceDotMeshes.entries()) {
       const mat = mesh.material as THREE.MeshBasicMaterial;
       const rank = candidateRank.get(nodeIdx);
       const isMappedToSelected = selectedEntry?.sourceNodeIndex === nodeIdx;
       if (isMappedToSelected) {
-        mat.color.setHex(0x22d3ee);
+        mat.color.setHex(MINT_HEX);
         mat.opacity = 1.0;
-        mesh.scale.setScalar(1.32);
+        mesh.scale.setScalar(1.36);
       } else if (rank !== undefined) {
-        mat.color.setHex(0xfde047);
-        mat.opacity = 0.96;
-        mesh.scale.setScalar(1.24 - rank * 0.08);
+        mat.color.setHex(SOURCE_AMBER_HEX);
+        mat.opacity = 0.98;
+        mesh.scale.setScalar(1.26 - rank * 0.08);
         const ring = this.candidateRings[rank];
         if (ring) {
           ring.visible = true;
           ring.position.copy(mesh.position);
         }
       } else if (mappedSourceNodes.has(nodeIdx)) {
-        mat.color.setHex(0xf59e0b);
-        mat.opacity = 0.72;
+        mat.color.setHex(SOURCE_AMBER_HEX);
+        mat.opacity = 0.74;
         mesh.scale.setScalar(0.95);
       } else {
-        mat.color.setHex(0xf59e0b);
-        mat.opacity = 0.35;
+        mat.color.setHex(SOURCE_AMBER_HEX);
+        mat.opacity = 0.36;
         mesh.scale.setScalar(0.82);
       }
     }
@@ -828,7 +1002,7 @@ export class ScissorStageManager {
   }
 
   private applyTranslucentMaterial(root: THREE.Object3D, tintHex: number): void {
-    const opacity = this.modalState.ghostOverlay ? 0.16 : 0.26;
+    const opacity = this.modalState.ghostOverlay ? 0.16 : 0.28;
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         const mat = new THREE.MeshStandardMaterial({
@@ -905,7 +1079,7 @@ export class ScissorStageManager {
       const lineMat = new THREE.LineBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.35,
+        opacity: 0.42,
         depthTest: false,
       });
       const lines = new THREE.LineSegments(lineGeo, lineMat);
@@ -919,8 +1093,8 @@ export class ScissorStageManager {
       tgt.joints,
       this.modalState.targetDotsGroup,
       this.modalState.targetDotMeshes,
-      0x10b981,
-      0.92,
+      TARGET_BLUE_HEX,
+      0.94,
       -1
     );
     this.modalState.sourceLines = buildSide(
@@ -928,8 +1102,8 @@ export class ScissorStageManager {
       src.joints,
       this.modalState.sourceDotsGroup,
       this.modalState.sourceDotMeshes,
-      0xf59e0b,
-      0.45,
+      SOURCE_AMBER_HEX,
+      0.55,
       1
     );
   }
@@ -1036,6 +1210,7 @@ export class ScissorStageManager {
       const sMesh = this.modalState.sourceDotMeshes.get(sNode);
       if (!tMesh || !sMesh) continue;
       this.writeArcPositions(child.geometry, tMesh.position, sMesh.position);
+      child.computeLineDistances();
     }
   }
 
@@ -1073,23 +1248,26 @@ export class ScissorStageManager {
 
       const isSelected = entry.targetNodeIndex === selected;
       const colorHex = isSelected
-        ? 0x67e8f9
+        ? MINT_HEX
         : entry.confidence >= 0.72
-          ? 0x22d3ee
+          ? MINT_HEX
           : entry.confidence >= 0.45
-            ? 0xfbbf24
+            ? SOURCE_AMBER_HEX
             : 0xfb7185;
 
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array((ARC_SEGMENTS + 1) * 3), 3));
       this.writeArcPositions(geo, tMesh.position, sMesh.position);
-      const mat = new THREE.LineBasicMaterial({
+      const mat = new THREE.LineDashedMaterial({
         color: colorHex,
+        dashSize: isSelected ? 0.045 : 0.032,
+        gapSize: isSelected ? 0.018 : 0.024,
         transparent: true,
         opacity: isSelected ? 0.98 : 0.36,
         depthTest: false,
       });
       const line = new THREE.Line(geo, mat);
+      line.computeLineDistances();
       line.renderOrder = isSelected ? 24 : 18;
       line.userData = { tNode: entry.targetNodeIndex, sNode: entry.sourceNodeIndex };
       this.modalState.arcsGroup.add(line);
@@ -1110,9 +1288,26 @@ export class ScissorStageManager {
     }
   }
 
+  private ensureLoopRunning(): void {
+    if (this.disposed || this.rafId !== 0) return;
+    if (this.docHidden) return;
+    if (this.intersectionObs && this.intersectingEls.size === 0 && !this.modalOpen) return;
+    this.startLoop();
+  }
+
   private startLoop(): void {
     const tick = () => {
-      if (this.disposed) return;
+      if (this.disposed) {
+        this.rafId = 0;
+        return;
+      }
+      if (
+        this.docHidden ||
+        (this.intersectionObs && this.intersectingEls.size === 0 && !this.modalOpen)
+      ) {
+        this.rafId = 0;
+        return;
+      }
       this.rafId = requestAnimationFrame(tick);
 
       const dt = Math.min(this.clock.getDelta(), 0.05);
@@ -1123,9 +1318,7 @@ export class ScissorStageManager {
       this.renderer.clear();
       this.renderer.setScissorTest(true);
 
-      const activeIds: ViewportId[] = this.modalOpen
-        ? ["modal"]
-        : ["source", "target", "result"];
+      const activeIds: ViewportId[] = this.modalOpen ? ["modal"] : this.activeViewportIds;
 
       for (const id of activeIds) {
         const slot = this.viewports.get(id)!;
@@ -1163,7 +1356,6 @@ export class ScissorStageManager {
           slot.camera.updateProjectionMatrix();
         }
 
-        // Orient selection rings gently toward camera inside modal
         if (id === "modal") {
           this.targetRingMesh.quaternion.copy(slot.camera.quaternion);
           for (const r of this.candidateRings) {
@@ -1175,6 +1367,34 @@ export class ScissorStageManager {
         this.renderer.setScissor(sLeft, sBottom, sWidth, sHeight);
         this.renderer.render(slot.scene, slot.camera);
       }
+
+      // Sync phase cleanly between Hero / Compare source & result tracks
+      if (!this.modalOpen && this.syncSlots && this.syncSlots.length === 2) {
+        const lead = this.viewports.get(this.syncSlots[0]);
+        const follow = this.viewports.get(this.syncSlots[1]);
+        if (lead?.activeAction && follow?.activeAction && lead.playing && follow.playing) {
+          const d0 = Math.max(lead.activeAction.getClip().duration, 1e-4);
+          const d1 = Math.max(follow.activeAction.getClip().duration, 1e-4);
+          const phase = (lead.activeAction.time % d0) / d0;
+          const desired = phase * d1;
+          if (Math.abs(follow.activeAction.time - desired) > 0.04) {
+            follow.activeAction.time = desired;
+            follow.mixer?.update(0);
+          }
+        }
+      }
+
+      const now = performance.now();
+      if (!this.modalOpen && now - this.lastUiSync > 90) {
+        this.lastUiSync = now;
+        for (const id of activeIds) {
+          if (id === "modal") continue;
+          const slot = this.viewports.get(id)!;
+          if (slot.playing && slot.activeAction) {
+            slot.onPlaybackChange?.(this.getPlaybackState(id));
+          }
+        }
+      }
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -1182,6 +1402,13 @@ export class ScissorStageManager {
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
+    this._unbindWindowListeners();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    }
+    this.intersectionObs?.disconnect();
+    this.intersectionObs = null;
     for (const slot of this.viewports.values()) {
       slot.controls?.dispose();
       this.clearSlotContent(slot);
