@@ -92,6 +92,8 @@ def compress_tracks(
     rot_tracks: dict[int, np.ndarray],
     trans_tracks: dict[int, np.ndarray],
     tol: float = 1e-4,
+    *,
+    vec_tol_scale: float = 1.0,
 ) -> tuple[
     dict[int, tuple[np.ndarray, np.ndarray]],
     dict[int, tuple[np.ndarray, np.ndarray]],
@@ -109,9 +111,10 @@ def compress_tracks(
         dec_rots[node_idx] = (dt, dq)
         after_count += len(dt)
 
+    vec_tol = float(tol) * max(1.0, float(vec_tol_scale))
     dec_trans: dict[int, tuple[np.ndarray, np.ndarray]] = {}
     for node_idx, v_arr in trans_tracks.items():
-        dt, dv = decimate_vec3_curve(times, v_arr, tol_m=tol)
+        dt, dv = decimate_vec3_curve(times, v_arr, tol_m=vec_tol)
         dec_trans[node_idx] = (dt, dv)
         after_count += len(dt)
 

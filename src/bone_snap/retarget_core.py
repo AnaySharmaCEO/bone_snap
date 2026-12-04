@@ -377,6 +377,7 @@ def pack_retargeted_glb(
     *,
     animation_name: str = "bone_snap_retargeted",
     replace_animations: bool = True,
+    export_scale: float = 1.0,
 ) -> bytes:
     """Write retargeted animation channels losslessly onto target GLBDocument.
 
@@ -454,5 +455,20 @@ def pack_retargeted_glb(
         out_doc.json_doc["animations"] = [new_anim]
     else:
         out_doc.json_doc["animations"].append(new_anim)
+
+    if abs(export_scale - 1.0) > 1e-6:
+        scenes = out_doc.json_doc.setdefault("scenes", [{"nodes": list(target_graph.scene_roots)}])
+        scene_idx = int(out_doc.json_doc.get("scene", 0))
+        if 0 <= scene_idx < len(scenes):
+            old_roots = list(scenes[scene_idx].get("nodes", target_graph.scene_roots))
+            new_root_idx = len(nodes)
+            nodes.append(
+                {
+                    "name": "BoneSnap_NormalizedScale",
+                    "children": old_roots,
+                    "scale": [float(export_scale), float(export_scale), float(export_scale)],
+                }
+            )
+            scenes[scene_idx]["nodes"] = [new_root_idx]
 
     return pack_glb(out_doc)

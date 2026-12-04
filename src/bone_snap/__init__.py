@@ -1,8 +1,9 @@
-"""bone-snap: Pure-CS skeletal animation retargeting across .glb (glTF 2.0) models."""
+"""bone-snap: Pure-CS skeletal animation retargeting across .glb and .fbx models."""
 
-from .api import inspect_glb, inspect_mapping, launch_ui, retarget, retarget_bytes
+from .api import inspect_glb, inspect_mapping, inspect_rig, launch_ui, retarget, retarget_bytes
 from .errors import (
     BoneSnapError,
+    FBXFormatError,
     GLBFormatError,
     LowConfidenceMappingError,
     NoAnimationError,
@@ -41,6 +42,7 @@ __all__ = [
     "CanonicalBone",
     "ConversionTelemetry",
     "DiagnosticMessage",
+    "FBXFormatError",
     "GLBFormatError",
     "JointNode",
     "LowConfidenceMappingError",
@@ -58,6 +60,7 @@ __all__ = [
     "TransformTRS",
     "inspect_glb",
     "inspect_mapping",
+    "inspect_rig",
     "launch_ui",
     "retarget",
     "retarget_bytes",

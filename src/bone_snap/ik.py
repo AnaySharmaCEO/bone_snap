@@ -56,8 +56,8 @@ def _detect_stance_weights(
     vel_vert = (vel @ up_axis_world)[:, None] * up_axis_world[None, :]
     horiz_speed = np.linalg.norm(vel - vel_vert, axis=-1)
 
-    # Check if clip itself is static or treadmill-in-place
-    if float(np.ptp(heights)) < 0.015 * leg_length_m and float(np.max(horiz_speed)) < 0.08:
+    # Check if clip itself is static or treadmill-in-place (proportional to leg_length_m for 0.02m..500m rigs)
+    if float(np.ptp(heights)) < 0.015 * leg_length_m and float(np.max(horiz_speed)) < 0.08 * leg_length_m:
         return np.zeros(t_len, dtype=bool), np.zeros(t_len, dtype=np.float64)
 
     in_place_src = False
@@ -72,7 +72,7 @@ def _detect_stance_weights(
         raw = heights <= h_thresh
     else:
         min_v = float(np.percentile(horiz_speed, 10))
-        v_thresh = max(0.32 * leg_length_m, min_v + 0.16 * leg_length_m, 0.15)
+        v_thresh = max(0.32 * leg_length_m, min_v + 0.16 * leg_length_m, 0.06 * leg_length_m)
         raw = (heights <= h_thresh) & (horiz_speed <= v_thresh)
 
     # Hysteresis: fill 1-frame gaps and drop isolated 1-frame spikes

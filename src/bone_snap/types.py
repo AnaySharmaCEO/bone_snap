@@ -238,7 +238,7 @@ class AnimationClip:
 
 @dataclass
 class SceneInspection:
-    """Pre-flight inspection summary for a single .glb file."""
+    """Pre-flight inspection summary for a single .glb or .fbx file."""
 
     skeleton: Skeleton
     animations: list[dict[str, Any]]
@@ -246,10 +246,14 @@ class SceneInspection:
     mesh_count: int
     has_draco: bool
     diagnostics: list[str]
+    source_format: str = "glb"
 
     def to_dict(self) -> dict[str, Any]:
         """Convert inspection metadata to JSON-friendly dictionary."""
+        h = float(self.skeleton.height_m)
+        scale_warn = (h > 3.0) or (0.0 < h < 0.5)
         return {
+            "sourceFormat": self.source_format,
             "jointCount": len(self.skeleton.joints),
             "rootJointIndex": self.skeleton.root_joint_index,
             "skinCount": len(self.skeleton.skin_indices),
@@ -259,7 +263,8 @@ class SceneInspection:
             "hasNegativeScale": self.skeleton.has_negative_scale,
             "upAxis": self.skeleton.up_axis,
             "forwardAxis": self.skeleton.forward_axis,
-            "heightM": float(self.skeleton.height_m),
+            "heightM": h,
+            "scaleWarning": scale_warn,
             "legLengthM": float(self.skeleton.leg_length_m),
             "ibmMismatchMaxDeg": float(self.skeleton.ibm_mismatch_max_deg),
             "animations": self.animations,
@@ -454,6 +459,8 @@ class MappingPlan:
                 f"    root_motion_mode={cfg.root_motion_mode!r},",
                 f"    rest_pose_align={cfg.rest_pose_align!r},",
                 f"    compress_tolerance={cfg.compress_tolerance!r},",
+                f"    output_format={cfg.output_format!r},",
+                f"    normalize_scale={cfg.normalize_scale!r},",
                 ")",
                 "print(result.report.summary())",
             ]
@@ -462,6 +469,7 @@ class MappingPlan:
 
 
 VALID_ROOT_MOTION_MODES = frozenset({"preserve", "in_place", "bake_to_root", "none"})
+VALID_OUTPUT_FORMATS = frozenset({"auto", "glb", "fbx"})
 
 
 @dataclass
@@ -479,6 +487,8 @@ class RetargetConfig:
     allow_low_confidence: bool = False
     replace_animations: bool = True
     bake_dirty_rest_poses: bool = True
+    normalize_scale: bool = True
+    output_format: str = "auto"  # "auto" | "glb" | "fbx"
     animation_index: int = 0
     animation_name: str | None = None
     target_fps: float | None = None
@@ -490,6 +500,12 @@ class RetargetConfig:
             raise ValueError(
                 f"Invalid root_motion_mode {self.root_motion_mode!r}; "
                 f"expected one of {sorted(VALID_ROOT_MOTION_MODES)}"
+            )
+        self.output_format = str(self.output_format).lower()
+        if self.output_format not in VALID_OUTPUT_FORMATS:
+            raise ValueError(
+                f"Invalid output_format {self.output_format!r}; "
+                f"expected one of {sorted(VALID_OUTPUT_FORMATS)}"
             )
         if self.target_fps is not None and self.target_fps <= 0:
             raise ValueError("target_fps must be > 0")
@@ -594,9 +610,11 @@ class RetargetResult:
     mapping: MappingPlan
     report: RetargetReport
     telemetry: ConversionTelemetry
+    output_format: str = "glb"
+    preview_glb_bytes: bytes | None = None
 
     def save(self, output_path: str | Path) -> Path:
-        """Write retargeted binary glTF (.glb) to disk."""
+        """Write retargeted binary (.glb or .fbx) to disk."""
         dest = Path(output_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(self.output_bytes)
