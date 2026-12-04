@@ -477,19 +477,26 @@ def extract_skeleton(
                 f"Detected {len(skins)} disjoint skins; selected primary humanoid skin {primary_skin_idx}."
             )
     else:
-        # Skinless animation-only GLB: build connected hierarchy from animated nodes
+        # Skinless animation-only GLB or explicit FBX LimbNode rig: build connected hierarchy
+        extras_obj = doc.json_doc.get("extras")
+        limb_hints = (
+            [int(i) for i in extras_obj.get("boneSnapLimbNodes", []) if isinstance(i, int)]
+            if isinstance(extras_obj, dict)
+            else []
+        )
         animated_nodes = {ch.target_node for clip in clips for ch in clip.channels}
-        if not animated_nodes:
+        seed_nodes = set(limb_hints) if limb_hints else animated_nodes
+        if not seed_nodes:
             raise NoSkeletonError(
                 "No skins and no skeletal animation channels found in .glb.",
                 diagnostics=diagnostics,
             )
         # Include bridge ancestors AND all descendant leaf joints under the skeleton root(s)
-        selected = set(animated_nodes)
-        for node_idx in list(animated_nodes):
+        selected = set(seed_nodes)
+        for node_idx in list(seed_nodes):
             curr = scene_graph.parent_of[node_idx]
             while curr is not None:
-                if curr in animated_nodes or any(
+                if curr in seed_nodes or any(
                     c in selected for c in scene_graph.children_of[curr] if c != node_idx
                 ):
                     selected.add(curr)

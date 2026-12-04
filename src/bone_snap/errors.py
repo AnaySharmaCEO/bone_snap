@@ -33,6 +33,12 @@ class GLBFormatError(BoneSnapError):
     code = "GLB_FORMAT_ERROR"
 
 
+class FBXFormatError(BoneSnapError):
+    """Raised when an .fbx container or scene graph is unsupported or malformed."""
+
+    code = "FBX_FORMAT_ERROR"
+
+
 class NoSkeletonError(BoneSnapError):
     """Raised when an input .glb contains no usable skin or joint hierarchy."""
 

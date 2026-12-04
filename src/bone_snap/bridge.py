@@ -60,6 +60,8 @@ class WorkerBridge:
                 "sourceInspection": src_asset.inspection.to_dict(),
                 "targetInspection": tgt_asset.inspection.to_dict(),
                 "mapping": plan.to_dict(),
+                "sourcePreviewGlb": src_asset.preview_glb_bytes,
+                "targetPreviewGlb": tgt_asset.preview_glb_bytes,
             }
         except BoneSnapError as exc:
             return {"ok": False, **exc.to_dict()}
@@ -101,6 +103,8 @@ class WorkerBridge:
                 "ok": True,
                 "pairId": pair_id,
                 "outputBytes": result.output_bytes,
+                "outputFormat": result.output_format,
+                "outputPreviewGlb": result.preview_glb_bytes,
                 "mapping": result.mapping.to_dict(),
                 "report": result.report.to_dict(),
                 "telemetry": result.telemetry.to_dict(),

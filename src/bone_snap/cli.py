@@ -16,19 +16,30 @@ from .types import RetargetConfig
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bone-snap",
-        description="Pure-CS skeletal animation retargeting across binary .glb models.",
+        description="Pure-CS skeletal animation retargeting across .glb and .fbx models.",
     )
     sub = parser.add_subparsers(dest="command")
 
     # retarget subcommand
-    p_ret = sub.add_parser("retarget", help="Retarget animation from source .glb to target .glb.")
-    p_ret.add_argument("source", help="Path to source animated .glb file.")
-    p_ret.add_argument("target", help="Path to target character .glb file.")
+    p_ret = sub.add_parser("retarget", help="Retarget animation across .glb and .fbx files.")
+    p_ret.add_argument("source", help="Path to source animated .glb or .fbx file.")
+    p_ret.add_argument("target", help="Path to target character .glb or .fbx file.")
     p_ret.add_argument(
         "-o",
         "--output",
         default=None,
-        help="Output .glb path (defaults to <target>_snapped.glb).",
+        help="Output path (defaults to <target>_snapped.<ext>).",
+    )
+    p_ret.add_argument(
+        "--format",
+        choices=["auto", "glb", "fbx"],
+        default="auto",
+        help="Output format (default: auto matches output extension or target format).",
+    )
+    p_ret.add_argument(
+        "--no-normalize-scale",
+        action="store_true",
+        help="Disable automatic height normalization for <0.5m or >3.0m rigs.",
     )
     p_ret.add_argument(
         "--root-motion",
@@ -55,14 +66,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ret.add_argument("--json", action="store_true", help="Print structured JSON report.")
 
     # inspect subcommand
-    p_ins = sub.add_parser("inspect", help="Inspect rig structure and diagnostics of a .glb file.")
-    p_ins.add_argument("glb", help="Path to .glb file.")
+    p_ins = sub.add_parser("inspect", help="Inspect rig structure and diagnostics of a .glb or .fbx file.")
+    p_ins.add_argument("glb", help="Path to .glb or .fbx file.")
     p_ins.add_argument("--json", action="store_true", help="Print structured JSON inspection.")
 
     # studio subcommand
     p_stu = sub.add_parser("studio", help="Launch the interactive local 3D browser studio.")
-    p_stu.add_argument("source", nargs="?", default=None, help="Optional initial source .glb.")
-    p_stu.add_argument("target", nargs="?", default=None, help="Optional initial target .glb.")
+    p_stu.add_argument("source", nargs="?", default=None, help="Optional initial source .glb or .fbx.")
+    p_stu.add_argument("target", nargs="?", default=None, help="Optional initial target .glb or .fbx.")
     p_stu.add_argument("--port", type=int, default=8765, help="HTTP port (default: 8765).")
     p_stu.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab.")
 
@@ -98,11 +109,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "retarget":
-            out_path = (
-                Path(args.output)
-                if args.output
-                else Path(args.target).with_name(f"{Path(args.target).stem}_snapped.glb")
-            )
+            resolved_fmt = args.format
+            if resolved_fmt == "auto" and args.output:
+                ext = Path(args.output).suffix.lower()
+                if ext == ".fbx":
+                    resolved_fmt = "fbx"
+                elif ext == ".glb":
+                    resolved_fmt = "glb"
             cfg = RetargetConfig(
                 ik_foot_lock=not args.no_ik,
                 preserve_root_motion=args.root_motion != "in_place",
@@ -113,13 +126,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 compress_tolerance=args.compress_tol,
                 animation_index=args.clip,
                 allow_low_confidence=args.allow_low_confidence,
+                output_format=resolved_fmt,
+                normalize_scale=not args.no_normalize_scale,
             )
             res = retarget(
                 args.source,
                 args.target,
-                output=out_path,
+                output=None,
                 config=cfg,
             )
+            out_path = (
+                Path(args.output)
+                if args.output
+                else Path(args.target).with_name(f"{Path(args.target).stem}_snapped.{res.output_format}")
+            )
+            res.save(out_path)
             if args.json:
                 print(json.dumps(res.report.to_dict(), indent=2))
             else:

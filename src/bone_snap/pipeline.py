@@ -11,6 +11,9 @@ import numpy as np
 from .chains import extract_slot_maps
 from .codec import GLBDocument
 from .compress import compress_tracks
+from .fbx_bin import is_fbx_bytes
+from .fbx_reader import FBXSourceBundle, inspect_fbx_bytes
+from .fbx_writer import pack_glb_as_fbx, pack_retargeted_fbx_passthrough
 from .ik import FootIKMetrics, apply_foot_lock_ik
 from .mapper import apply_user_mapping_overrides, compute_mapping_plan, enforce_confidence_gate
 from .math3d import decompose_mat4
@@ -39,18 +42,32 @@ ProgressCallback = Callable[[str, dict[str, Any]], None]
 
 @dataclass
 class ParsedAsset:
-    """Cached parsed .glb scene bundle used by both one-shot API and stateful worker bridge."""
+    """Cached parsed .glb or .fbx scene bundle used by API and stateful worker bridge."""
 
     doc: GLBDocument
     graph: SceneGraphData
     clips: list[AnimationClip]
     inspection: SceneInspection
+    source_format: str = "glb"
+    fbx_bundle: FBXSourceBundle | None = None
+    preview_glb_bytes: bytes | None = None
 
 
 def parse_asset_bytes(raw: bytes) -> ParsedAsset:
-    """Parse raw .glb bytes into a reusable ``ParsedAsset``."""
+    """Parse raw .glb or .fbx bytes into a reusable ``ParsedAsset``."""
+    if is_fbx_bytes(raw):
+        doc, graph, clips, inspection, bundle, preview_glb = inspect_fbx_bytes(raw)
+        return ParsedAsset(
+            doc=doc,
+            graph=graph,
+            clips=clips,
+            inspection=inspection,
+            source_format="fbx",
+            fbx_bundle=bundle,
+            preview_glb_bytes=preview_glb,
+        )
     doc, graph, clips, inspection = inspect_glb_bytes(raw)
-    return ParsedAsset(doc=doc, graph=graph, clips=clips, inspection=inspection)
+    return ParsedAsset(doc=doc, graph=graph, clips=clips, inspection=inspection, source_format="glb")
 
 
 def run_retarget_pipeline(
@@ -165,35 +182,92 @@ def run_retarget_pipeline(
         },
     )
 
-    # 5. Error-Bounded Curve Compression & Lossless Pack stage
+    # 5. Error-Bounded Curve Compression, Scale Normalization & Lossless Pack stage
     t4 = time.perf_counter()
+    req_fmt = str(getattr(cfg, "output_format", "auto") or "auto").lower()
+    if req_fmt == "auto":
+        out_fmt = tgt_asset.source_format if tgt_asset.source_format in ("glb", "fbx") else "glb"
+    elif req_fmt in ("glb", "fbx"):
+        out_fmt = req_fmt
+    else:
+        raise ValueError(f"Unsupported output_format {cfg.output_format!r}; expected 'auto', 'glb', or 'fbx'.")
+
+    scale_mul = 1.0
+    if getattr(cfg, "normalize_scale", True) and (
+        tgt_skel.height_m > 3.0 or 0.0 < tgt_skel.height_m < 0.5
+    ):
+        scale_mul = 1.75 / tgt_skel.height_m
+
+    vec_tol_scale = max(1.0, tgt_skel.height_m / 1.75) if tgt_skel.height_m > 0.0 else 1.0
     if cfg.compress_tolerance > 0.0:
         dec_rots, dec_trans, kf_before, kf_after = compress_tracks(
-            times, rot_tracks, trans_tracks, tol=cfg.compress_tolerance
-        )
-        out_bytes = pack_retargeted_glb(
-            tgt_asset.doc,
-            tgt_asset.graph,
-            times,
-            dec_rots,
-            dec_trans,
-            animation_name=src_clip.name,
-            replace_animations=cfg.replace_animations,
-        )
-    else:
-        kf_before = (len(rot_tracks) + len(trans_tracks)) * len(times)
-        kf_after = kf_before
-        out_bytes = pack_retargeted_glb(
-            tgt_asset.doc,
-            tgt_asset.graph,
             times,
             rot_tracks,
             trans_tracks,
+            tol=cfg.compress_tolerance,
+            vec_tol_scale=vec_tol_scale,
+        )
+        packed_rots: dict[int, Any] = dec_rots
+        packed_trans: dict[int, Any] = dec_trans
+    else:
+        kf_before = (len(rot_tracks) + len(trans_tracks)) * len(times)
+        kf_after = kf_before
+        packed_rots = rot_tracks
+        packed_trans = trans_tracks
+
+    preview_glb: bytes | None = None
+    if out_fmt == "fbx":
+        if tgt_asset.source_format == "fbx" and tgt_asset.fbx_bundle is not None:
+            out_bytes = pack_retargeted_fbx_passthrough(
+                tgt_asset.fbx_bundle,
+                times,
+                packed_rots,
+                packed_trans,
+                animation_name=src_clip.name,
+                scale_multiplier=scale_mul,
+            )
+        else:
+            out_bytes = pack_glb_as_fbx(
+                tgt_asset.doc,
+                tgt_asset.graph,
+                times,
+                packed_rots,
+                packed_trans,
+                animation_name=src_clip.name,
+                scale_multiplier=scale_mul,
+            )
+        preview_glb = pack_retargeted_glb(
+            tgt_asset.doc,
+            tgt_asset.graph,
+            times,
+            packed_rots,
+            packed_trans,
             animation_name=src_clip.name,
             replace_animations=cfg.replace_animations,
+            export_scale=scale_mul,
         )
+    else:
+        out_bytes = pack_retargeted_glb(
+            tgt_asset.doc,
+            tgt_asset.graph,
+            times,
+            packed_rots,
+            packed_trans,
+            animation_name=src_clip.name,
+            replace_animations=cfg.replace_animations,
+            export_scale=scale_mul,
+        )
+
     stage_timings["pack"] = round((time.perf_counter() - t4) * 1000.0, 2)
-    _emit("pack", {"outputBytes": len(out_bytes), "keyframesBefore": kf_before, "keyframesAfter": kf_after})
+    _emit(
+        "pack",
+        {
+            "outputBytes": len(out_bytes),
+            "outputFormat": out_fmt,
+            "keyframesBefore": kf_before,
+            "keyframesAfter": kf_after,
+        },
+    )
 
     # Collect structured diagnostics
     diags: list[DiagnosticMessage] = []
@@ -231,4 +305,11 @@ def run_retarget_pipeline(
         rest_pose_deltas_deg=rest_deltas_deg,
         foot_contact_frames=ik_metrics.foot_contact_frames,
     )
-    return RetargetResult(output_bytes=out_bytes, mapping=plan, report=report, telemetry=telemetry)
+    return RetargetResult(
+        output_bytes=out_bytes,
+        mapping=plan,
+        report=report,
+        telemetry=telemetry,
+        output_format=out_fmt,
+        preview_glb_bytes=preview_glb,
+    )

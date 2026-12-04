@@ -239,19 +239,20 @@ def _build_stylized_bot(
         g[4].append((idx + g[5][0]).astype(np.uint16))
         g[5][0] += p.shape[0]
 
-    for j, (slot, _, pos) in enumerate(joint_specs):
+    for j, (slot, _, _) in enumerate(joint_specs):
+        wpos = world_pos[j]
         ch_indices = [c - joint_node_offset for c in children_map[j]]
         if ch_indices:
             p_end = world_pos[ch_indices[0]]
         elif slot == "head":
-            p_end = pos + yaw_mat @ np.array([0.0, 0.19, 0.0])
+            p_end = wpos + yaw_mat @ np.array([0.0, 0.19, 0.0])
         elif "hand" in slot:
             sign = 1.0 if "left" in slot else -1.0
-            p_end = pos + yaw_mat @ np.array([0.09 * sign, 0.0, 0.0])
+            p_end = wpos + yaw_mat @ np.array([0.09 * sign, 0.0, 0.0])
         elif "toes" in slot:
-            p_end = pos + yaw_mat @ np.array([0.0, 0.0, 0.08])
+            p_end = wpos + yaw_mat @ np.array([0.0, 0.0, 0.08])
         else:
-            p_end = pos + yaw_mat @ np.array([0.0, 0.08, 0.0])
+            p_end = wpos + yaw_mat @ np.array([0.0, 0.08, 0.0])
 
         is_chibi = spec.leg_scale < 0.75
         if slot == "hips":
@@ -271,12 +272,12 @@ def _build_stylized_bot(
         else:
             r0, r1, mat = 0.046, 0.036, 0
 
-        p, n, jt, wt, idx = _make_tapered_prism_segment(pos, p_end, r0, r1, j, sides=10)
+        p, n, jt, wt, idx = _make_tapered_prism_segment(wpos, p_end, r0, r1, j, sides=10)
         _push(mat, p, n, jt, wt, idx)
 
         # Glowing visor on head so facing direction (+Z vs -Z) is unmistakable!
         if slot == "head":
-            visor_c = pos + yaw_mat @ np.array([0.0, 0.095, 0.11 if is_chibi else 0.085])
+            visor_c = wpos + yaw_mat @ np.array([0.0, 0.095, 0.11 if is_chibi else 0.085])
             vp, vn, vjt, vwt, vidx = _make_visor_box(
                 visor_c,
                 np.array([0.09 if is_chibi else 0.072, 0.025, 0.02]),
@@ -548,15 +549,37 @@ def main() -> None:
     )
     char_spider = _build_non_humanoid_spider_glb()
 
-    # Pre-snapped default hero output (in-place loop so it runs smoothly inside card!)
+    # Pre-snapped default hero outputs (in-place loop so they run cleanly in card & hero!)
     default_snapped = bone_snap.retarget_bytes(
         anim_strut,
         char_chibi,
         config=bone_snap.RetargetConfig(root_motion_mode="in_place", ik_foot_lock=True),
     ).output_bytes
 
+    run_forward_fbx = bone_snap.retarget_bytes(
+        anim_strut,
+        anim_strut,
+        config=bone_snap.RetargetConfig(
+            root_motion_mode="preserve",
+            ik_foot_lock=False,
+            rest_pose_align=False,
+            output_format="fbx",
+            normalize_scale=False,
+            compress_tolerance=0.0,
+        ),
+    ).output_bytes
+    # Also ensure clean clip inspection for Run_Forward.fbx
+    bone_snap.inspect_rig(run_forward_fbx)
+
+    sentinel_snapped = bone_snap.retarget_bytes(
+        run_forward_fbx,
+        char_sentinel,
+        config=bone_snap.RetargetConfig(root_motion_mode="in_place", ik_foot_lock=True, output_format="glb"),
+    ).output_bytes
+
     assets = {
         "anim_hero_strut.glb": anim_strut,
+        "Run_Forward.fbx": run_forward_fbx,
         "anim_combat_ready.glb": anim_combat,
         "anim_wave_victory.glb": anim_wave,
         "char_mech_chibi.glb": char_chibi,
@@ -564,13 +587,17 @@ def main() -> None:
         "char_sentinel_001.glb": char_sentinel,
         "char_arachnid_bot.glb": char_spider,
         "default_snapped.glb": default_snapped,
+        "sentinel_snapped.glb": sentinel_snapped,
     }
     paths = []
+    glb_paths = []
     total_kb = 0.0
     for fname, data in assets.items():
         p = out_dir / fname
         p.write_bytes(data)
         paths.append(str(p))
+        if fname.endswith(".glb"):
+            glb_paths.append(str(p))
         total_kb += len(data) / 1024.0
         print(f"Wrote {fname} ({len(data) / 1024.0:.1f} KB)")
     print(f"Total sample bundle size: {total_kb:.1f} KB")
@@ -579,10 +606,10 @@ def main() -> None:
     validator = ROOT / "tools" / "gltf_validator" / "validate.cjs"
     node_bin = shutil.which("node")
     if validator.exists() and node_bin and (ROOT / "tools" / "gltf_validator" / "node_modules").exists():
-        proc = subprocess.run([node_bin, str(validator), *paths], capture_output=True, text=True, check=False)
+        proc = subprocess.run([node_bin, str(validator), *glb_paths], capture_output=True, text=True, check=False)
         report = json.loads(proc.stdout)
         assert proc.returncode == 0 and report["totalErrors"] == 0, proc.stdout
-        print(f"Khronos gltf-validator: 0 errors across all {len(paths)} sample .glb files!")
+        print(f"Khronos gltf-validator: 0 errors across all {len(glb_paths)} sample .glb files!")
 
 
 if __name__ == "__main__":

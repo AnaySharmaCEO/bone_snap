@@ -14,20 +14,44 @@ export interface InitialPairPayload {
   targetBuffer?: ArrayBuffer;
 }
 
+function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binStr = atob(b64);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
 export class EngineClient {
   private backend: "pyodide" | "local-server" = "pyodide";
   private worker: Worker | null = null;
   private status: RuntimeStatus = {
     backend: "pyodide",
     ready: false,
-    detail: "Initializing Python WASM runtime...",
+    detail: "Loading Python...",
   };
   private listeners = new Set<(s: RuntimeStatus) => void>();
-  private initPromise: Promise<void>;
+  private backendPromise: Promise<"pyodide" | "local-server"> | null = null;
+  private initPromise: Promise<void> | null = null;
   private reqSeq = 0;
+  private activeCancelRejects = new Set<() => void>();
 
-  constructor() {
-    this.initPromise = this.detectAndInit();
+  constructor(options?: { lazy?: boolean }) {
+    if (!options?.lazy) {
+      this.startRuntime();
+    }
+  }
+
+  /** Trigger runtime detection & WASM worker pre-warming idempotently. */
+  startRuntime(): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+    let resolveBackend!: (b: "pyodide" | "local-server") => void;
+    this.backendPromise = new Promise((r) => {
+      resolveBackend = r;
+    });
+    this.initPromise = this.detectAndInit(resolveBackend);
+    return this.initPromise;
   }
 
   subscribeStatus(cb: (s: RuntimeStatus) => void): () => void {
@@ -41,16 +65,25 @@ export class EngineClient {
     for (const cb of this.listeners) cb(next);
   }
 
-  private async detectAndInit(): Promise<void> {
+  private async detectAndInit(
+    resolveBackend: (b: "pyodide" | "local-server") => void
+  ): Promise<void> {
+    this.setStatus({
+      backend: "pyodide",
+      ready: false,
+      detail: "Loading Python...",
+    });
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 450);
       const res = await fetch("/api/health", { signal: ctrl.signal });
       clearTimeout(timer);
-      if (res.ok) {
+      const contentType = res.headers.get("content-type") ?? "";
+      if (res.ok && contentType.includes("application/json")) {
         const data = (await res.json()) as { ok?: boolean; version?: string };
         if (data.ok) {
           this.backend = "local-server";
+          resolveBackend("local-server");
           this.setStatus({
             backend: "local-server",
             ready: true,
@@ -60,10 +93,11 @@ export class EngineClient {
         }
       }
     } catch {
-      // No local launch_ui server -> default serverless Pyodide WASM worker
+      // Expected in static hosting -> boot browser Pyodide Web Worker
     }
 
     this.backend = "pyodide";
+    resolveBackend("pyodide");
     this.worker = new Worker(new URL("./pyodide.worker.ts", import.meta.url), {
       type: "module",
     });
@@ -103,12 +137,33 @@ export class EngineClient {
   }
 
   async waitReady(): Promise<void> {
-    await this.initPromise;
+    await this.startRuntime();
+  }
+
+  /** Terminate an in-flight conversion cleanly and spin up a fresh worker. */
+  cancelRetarget(): void {
+    for (const cancel of Array.from(this.activeCancelRejects)) {
+      cancel();
+    }
+    this.activeCancelRejects.clear();
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+      this.initPromise = null;
+      this.backendPromise = null;
+      this.setStatus({
+        backend: "pyodide",
+        ready: false,
+        detail: "Resetting Python runtime...",
+      });
+      void this.startRuntime();
+    }
   }
 
   async fetchInitialLocalPair(): Promise<InitialPairPayload> {
-    await this.initPromise;
-    if (this.backend !== "local-server") {
+    await this.startRuntime();
+    const backend = await this.backendPromise;
+    if (backend !== "local-server") {
       return { hasCustomInitial: false };
     }
     try {
@@ -142,29 +197,56 @@ export class EngineClient {
     sourceBuffer: ArrayBuffer,
     targetBuffer: ArrayBuffer
   ): Promise<LoadPairResponse> {
-    await this.initPromise;
+    await this.startRuntime();
     if (this.backend === "local-server") {
       const form = new FormData();
       form.append("pairId", pairId);
-      form.append("source", new Blob([sourceBuffer]), "source.glb");
-      form.append("target", new Blob([targetBuffer]), "target.glb");
+      form.append("source", new Blob([sourceBuffer]), "source.bin");
+      form.append("target", new Blob([targetBuffer]), "target.bin");
       const res = await fetch("/api/load-pair", { method: "POST", body: form });
-      return (await res.json()) as LoadPairResponse;
+      const json = (await res.json()) as LoadPairResponse & {
+        sourcePreviewBase64?: string;
+        targetPreviewBase64?: string;
+      };
+      if (json.ok) {
+        return {
+          ...json,
+          sourcePreviewBuffer: json.sourcePreviewBase64
+            ? decodeBase64ToArrayBuffer(json.sourcePreviewBase64)
+            : null,
+          targetPreviewBuffer: json.targetPreviewBase64
+            ? decodeBase64ToArrayBuffer(json.targetPreviewBase64)
+            : null,
+        };
+      }
+      return json;
     }
 
     const id = `req_${++this.reqSeq}`;
     const srcCopy = sourceBuffer.slice(0);
     const tgtCopy = targetBuffer.slice(0);
+    const activeWorker = this.worker!;
     return new Promise<LoadPairResponse>((resolve) => {
+      const cancelFn = () => {
+        activeWorker.removeEventListener("message", handler);
+        resolve({
+          ok: false,
+          code: "CANCELLED",
+          message: "Conversion cancelled.",
+          diagnostics: [],
+        });
+      };
       const handler = (ev: MessageEvent) => {
         const d = ev.data as { type: string; id?: string; result?: LoadPairResponse };
         if (d.type === "PAIR_LOADED" && d.id === id && d.result) {
-          this.worker?.removeEventListener("message", handler);
+          this.activeCancelRejects.delete(cancelFn);
+          activeWorker.removeEventListener("message", handler);
           resolve(d.result);
         }
       };
-      this.worker!.addEventListener("message", handler);
-      this.worker!.postMessage(
+      this.activeCancelRejects.add(cancelFn);
+      activeWorker.addEventListener("message", handler);
+      activeWorker.postMessage(
         { type: "LOAD_PAIR", id, pairId, sourceBuffer: srcCopy, targetBuffer: tgtCopy },
         [srcCopy, tgtCopy]
       );
@@ -181,7 +263,7 @@ export class EngineClient {
       onStage?: (stage: SolverStageId, payload: Record<string, unknown>) => void;
     }
   ): Promise<RetargetResponse> {
-    await this.initPromise;
+    await this.startRuntime();
     if (this.backend === "local-server") {
       const payload = {
         pairId,
@@ -193,17 +275,24 @@ export class EngineClient {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = (await res.json()) as RetargetResponse & { outputBase64?: string; stages?: Array<{ stage: SolverStageId; payload: Record<string, unknown> }> };
+      const json = (await res.json()) as RetargetResponse & {
+        outputBase64?: string;
+        outputPreviewBase64?: string;
+        stages?: Array<{ stage: SolverStageId; payload: Record<string, unknown> }>;
+      };
       if (json.stages && options?.onStage) {
         for (const st of json.stages) {
           options.onStage(st.stage, st.payload);
         }
       }
       if (json.ok && json.outputBase64) {
-        const binStr = atob(json.outputBase64);
-        const bytes = new Uint8Array(binStr.length);
-        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-        return { ...json, outputBuffer: bytes.buffer };
+        return {
+          ...json,
+          outputBuffer: decodeBase64ToArrayBuffer(json.outputBase64),
+          outputPreviewBuffer: json.outputPreviewBase64
+            ? decodeBase64ToArrayBuffer(json.outputPreviewBase64)
+            : null,
+        };
       }
       return json;
     }
@@ -211,11 +300,21 @@ export class EngineClient {
     const id = `req_${++this.reqSeq}`;
     const srcCopy = options?.sourceBuffer ? options.sourceBuffer.slice(0) : undefined;
     const tgtCopy = options?.targetBuffer ? options.targetBuffer.slice(0) : undefined;
-    const transfers: Transferable[] = [];
+    const transfers: ArrayBuffer[] = [];
     if (srcCopy) transfers.push(srcCopy);
     if (tgtCopy) transfers.push(tgtCopy);
 
+    const activeWorker = this.worker!;
     return new Promise<RetargetResponse>((resolve) => {
+      const cancelFn = () => {
+        activeWorker.removeEventListener("message", handler);
+        resolve({
+          ok: false,
+          code: "CANCELLED",
+          message: "Conversion cancelled.",
+          diagnostics: [],
+        });
+      };
       const handler = (ev: MessageEvent) => {
         const d = ev.data as {
           type: string;
@@ -228,12 +327,14 @@ export class EngineClient {
         if (d.type === "STAGE" && d.stage && options?.onStage) {
           options.onStage(d.stage, d.payload ?? {});
         } else if (d.type === "RETARGET_RESULT" && d.result) {
-          this.worker?.removeEventListener("message", handler);
+          this.activeCancelRejects.delete(cancelFn);
+          activeWorker.removeEventListener("message", handler);
           resolve(d.result);
         }
       };
-      this.worker!.addEventListener("message", handler);
-      this.worker!.postMessage(
+      this.activeCancelRejects.add(cancelFn);
+      activeWorker.addEventListener("message", handler);
+      activeWorker.postMessage(
         {
           type: "RETARGET",
           id,

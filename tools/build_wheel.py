@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
+import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -85,6 +91,81 @@ def build_pure_python_wheel(
     return wheel_path
 
 
-if __name__ == "__main__":
-    dest = build_pure_python_wheel(ROOT / "frontend" / "public" / "py", include_ui_dist=False)
+def sync_frontend_dist_to_ui_dist() -> int:
+    """Mirror built ``frontend/dist`` cleanly into ``src/bone_snap/ui_dist``."""
+    dist_dir = ROOT / "frontend" / "dist"
+    ui_dist = ROOT / "src" / "bone_snap" / "ui_dist"
+    if not (dist_dir / "index.html").is_file():
+        raise FileNotFoundError(
+            f"Frontend build output not found at '{dist_dir}'. Run 'npm --prefix frontend run build' first."
+        )
+    shutil.rmtree(ui_dist, ignore_errors=True)
+    shutil.copytree(dist_dir, ui_dist)
+    return sum(1 for p in ui_dist.rglob("*") if p.is_file())
+
+
+def verify_wheel_contents(wheel_path: Path, *, run_import_smoke: bool = False) -> None:
+    """Validate PEP 427 wheel records, exclusion rules, and optional unpacked CLI smoke test."""
+    with zipfile.ZipFile(wheel_path, "r") as zf:
+        names = set(zf.namelist())
+        if any("ui_dist" in name for name in names):
+            raise RuntimeError(f"Wheel unexpectedly contains ui_dist assets: {wheel_path}")
+        for required in (
+            "bone_snap/__init__.py",
+            "bone_snap/api.py",
+            "bone_snap/bridge.py",
+            "bone_snap/cli.py",
+            "bone_snap/server.py",
+        ):
+            if required not in names:
+                raise RuntimeError(f"Wheel missing required module '{required}'")
+
+        if run_import_smoke:
+            with tempfile.TemporaryDirectory() as tmp:
+                zf.extractall(tmp)
+                env = dict(os.environ)
+                env["PYTHONPATH"] = tmp
+                proc = subprocess.run(
+                    [sys.executable, "-m", "bone_snap.cli", "--help"],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+                if proc.returncode != 0 or "bone-snap" not in proc.stdout:
+                    raise RuntimeError(f"Wheel CLI smoke test failed: {proc.stderr or proc.stdout}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build and verify the pure-Python bone-snap wheel.")
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=ROOT / "frontend" / "public" / "py",
+        help="Destination directory for the .whl file.",
+    )
+    parser.add_argument(
+        "--sync-ui",
+        action="store_true",
+        help="Sync frontend/dist into src/bone_snap/ui_dist after building wheel.",
+    )
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Run PEP 427 zip structure and extracted import/CLI smoke checks.",
+    )
+    args = parser.parse_args()
+
+    dest = build_pure_python_wheel(args.out_dir, include_ui_dist=False)
     print(f"Built {dest} ({dest.stat().st_size} bytes)")
+    if args.verify:
+        verify_wheel_contents(dest, run_import_smoke=True)
+        print("Verified wheel contents & unpacked CLI entrypoint")
+    if args.sync_ui:
+        count = sync_frontend_dist_to_ui_dist()
+        print(f"Synced {count} files into src/bone_snap/ui_dist")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

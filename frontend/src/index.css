@@ -1,16 +1,43 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Space Grotesk", "Inter", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
 @layer base {
   html,
   body,
   #root {
     min-height: 100%;
-    background-color: #090c12;
-    color: #e2e8f0;
+    background-color: #0a0c11;
+    color: #f4f5f7;
+    font-family: var(--font-sans);
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+    scrollbar-color: rgba(156, 163, 175, 0.25) transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid #5eead4;
+    outline-offset: 2px;
+  }
+}
+
+.studio-stage-well {
+  background: radial-gradient(circle at 50% 42%, rgba(94, 234, 212, 0.06) 0%, #13161f 58%, #0a0c11 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

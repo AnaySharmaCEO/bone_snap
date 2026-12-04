@@ -366,3 +366,122 @@ def sample_channel(
         return quat_normalize(out) if path == "rotation" else out
 
     raise ValueError(f"Unsupported glTF interpolation mode: {sampler.interpolation!r}")
+
+
+# Autodesk FBX extrinsic rotation orders: order[i] -> intrinsic axis application tuple (a0, a1, a2)
+# Ref: FBX SDK ERotationOrder (0=XYZ extrinsic -> Rz @ Ry @ Rx acting on column vectors)
+_FBX_AXIS_ORDER: tuple[tuple[int, int, int], ...] = (
+    (0, 1, 2),  # 0: XYZ extrinsic
+    (0, 2, 1),  # 1: XZY extrinsic
+    (1, 2, 0),  # 2: YZX extrinsic
+    (1, 0, 2),  # 3: YXZ extrinsic
+    (2, 0, 1),  # 4: ZXY extrinsic
+    (2, 1, 0),  # 5: ZYX extrinsic
+)
+
+_CARDAN_GIMBAL_SIGN: dict[tuple[int, int, int], float] = {
+    (0, 1, 2): -1.0,  # Rz * Ry * Rx => m[2, 0] = -sin(y)
+    (0, 2, 1): 1.0,   # Ry * Rz * Rx => m[1, 0] = +sin(z)
+    (1, 2, 0): -1.0,  # Rx * Rz * Ry => m[0, 1] = -sin(z)
+    (1, 0, 2): 1.0,   # Rz * Rx * Ry => m[2, 1] = +sin(x)
+    (2, 0, 1): -1.0,  # Ry * Rx * Rz => m[1, 2] = -sin(x)
+    (2, 1, 0): 1.0,   # Rx * Ry * Rz => m[0, 2] = +sin(y)
+}
+
+
+def _elem_rot_mat(axis: int, rad: np.ndarray) -> np.ndarray:
+    c = np.cos(rad)
+    s = np.sin(rad)
+    m = np.broadcast_to(np.eye(3, dtype=np.float64), (*rad.shape, 3, 3)).copy()
+    if axis == 0:
+        m[..., 1, 1] = c
+        m[..., 1, 2] = -s
+        m[..., 2, 1] = s
+        m[..., 2, 2] = c
+    elif axis == 1:
+        m[..., 0, 0] = c
+        m[..., 0, 2] = s
+        m[..., 2, 0] = -s
+        m[..., 2, 2] = c
+    else:
+        m[..., 0, 0] = c
+        m[..., 0, 1] = -s
+        m[..., 1, 0] = s
+        m[..., 1, 1] = c
+    return m
+
+
+def euler_deg_to_mat3(euler_deg: np.ndarray, order: int = 0) -> np.ndarray:
+    """Convert (..., 3) Euler [rx, ry, rz] degrees in FBX RotationOrder to (..., 3, 3) SO(3)."""
+    arr = np.asarray(euler_deg, dtype=np.float64)
+    rad = np.deg2rad(arr)
+    ord_idx = order if 0 <= order < len(_FBX_AXIS_ORDER) else 0
+    a0, a1, a2 = _FBX_AXIS_ORDER[ord_idx]
+    return _elem_rot_mat(a2, rad[..., a2]) @ _elem_rot_mat(a1, rad[..., a1]) @ _elem_rot_mat(a0, rad[..., a0])
+
+
+def euler_deg_to_quat(euler_deg: np.ndarray, order: int = 0) -> np.ndarray:
+    """Convert (..., 3) FBX Euler degrees to [x, y, z, w] quaternions."""
+    return mat3_to_quat(euler_deg_to_mat3(euler_deg, order=order))
+
+
+def mat3_to_euler_deg(mat3: np.ndarray, order: int = 0, unwrap: bool = True) -> np.ndarray:
+    """Convert (..., 3, 3) SO(3) matrices into FBX Euler [rx, ry, rz] degrees.
+
+    Supports all 6 Tait-Bryan FBX rotation orders and optionally unwraps Euler branches
+    (both antipodal flip `(pi + a0, pi - a1, pi + a2)` and `2*pi` period shifts)
+    sequentially along axis 0 so animation curves never snap across +/-180 deg.
+    """
+    mat = polar_pure_rotation(np.asarray(mat3, dtype=np.float64))
+    ord_idx = order if 0 <= order < len(_FBX_AXIS_ORDER) else 0
+    a0, a1, a2 = _FBX_AXIS_ORDER[ord_idx]
+    g_sign = _CARDAN_GIMBAL_SIGN[(a0, a1, a2)]
+
+    # Recall R = R(a2) @ R(a1) @ R(a0)
+    # Middle angle a1 sits at entry (a2, a0) with sign g_sign: sin(a1) = g_sign * R[a2, a0]
+    s1 = np.clip(g_sign * mat[..., a2, a0], -1.0, 1.0)
+    t1 = np.arcsin(s1)
+    c1 = np.cos(t1)
+    non_gimbal = np.abs(c1) > 1e-5
+
+    # Standard off-diagonal formulas depend on cyclic parity of (a0, a1, a2)
+    even_perm = (a1 - a0) % 3 == 1
+    if even_perm:
+        t0 = np.where(non_gimbal, np.arctan2(mat[..., a2, a1], mat[..., a2, a2]), 0.0)
+        t2 = np.where(non_gimbal, np.arctan2(mat[..., a1, a0], mat[..., a0, a0]), np.arctan2(-mat[..., a0, a1], mat[..., a1, a1]))
+    else:
+        t0 = np.where(non_gimbal, np.arctan2(-mat[..., a2, a1], mat[..., a2, a2]), 0.0)
+        t2 = np.where(non_gimbal, np.arctan2(-mat[..., a1, a0], mat[..., a0, a0]), np.arctan2(mat[..., a0, a1], mat[..., a1, a1]))
+
+    eul = np.zeros((*mat.shape[:-2], 3), dtype=np.float64)
+    eul[..., a0] = t0
+    eul[..., a1] = t1
+    eul[..., a2] = t2
+    deg = np.rad2deg(eul)
+
+    if not unwrap or deg.ndim < 2 or deg.shape[0] <= 1:
+        return deg
+
+    out = deg.copy()
+    for t in range(1, out.shape[0]):
+        prev = out[t - 1]
+        cand_a = out[t].copy()
+        cand_b = np.empty(3, dtype=np.float64)
+        cand_b[a0] = cand_a[a0] + 180.0
+        cand_b[a1] = 180.0 - cand_a[a1]
+        cand_b[a2] = cand_a[a2] + 180.0
+
+        # Shift both branches independently per channel to nearest multiple of 360 around prev
+        for ax in range(3):
+            cand_a[ax] += 360.0 * np.round((prev[ax] - cand_a[ax]) / 360.0)
+            cand_b[ax] += 360.0 * np.round((prev[ax] - cand_b[ax]) / 360.0)
+
+        err_a = float(np.sum((cand_a - prev) ** 2))
+        err_b = float(np.sum((cand_b - prev) ** 2))
+        out[t] = cand_a if err_a <= err_b else cand_b
+    return out
+
+
+def quat_to_euler_deg(quats: np.ndarray, order: int = 0, unwrap: bool = True) -> np.ndarray:
+    """Convert (..., 4) [x, y, z, w] quaternions into continuous FBX Euler degrees."""
+    return mat3_to_euler_deg(quat_to_mat3(quats), order=order, unwrap=unwrap)

@@ -1030,7 +1030,16 @@ def inspect_mapping_bytes(
     target_bytes: bytes,
     config: RetargetConfig | None = None,
 ) -> MappingPlan:
-    """Inspect and compute a MappingPlan from raw source and target .glb bytes."""
-    src_doc, _, _, src_insp = inspect_glb_bytes(source_bytes)
-    tgt_doc, _, _, tgt_insp = inspect_glb_bytes(target_bytes)
+    """Inspect and compute a MappingPlan from raw source and target .glb or .fbx bytes."""
+    from .fbx_bin import is_fbx_bytes
+    from .fbx_reader import inspect_fbx_bytes
+
+    if is_fbx_bytes(source_bytes):
+        src_doc, _, _, src_insp, _, _ = inspect_fbx_bytes(source_bytes)
+    else:
+        src_doc, _, _, src_insp = inspect_glb_bytes(source_bytes)
+    if is_fbx_bytes(target_bytes):
+        tgt_doc, _, _, tgt_insp, _, _ = inspect_fbx_bytes(target_bytes)
+    else:
+        tgt_doc, _, _, tgt_insp = inspect_glb_bytes(target_bytes)
     return compute_mapping_plan(src_doc, src_insp.skeleton, tgt_doc, tgt_insp.skeleton, config)

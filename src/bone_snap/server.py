@@ -24,6 +24,7 @@ _EXTRA_MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".glb": "model/gltf-binary",
+    ".fbx": "application/octet-stream",
     ".gltf": "model/gltf+json",
     ".whl": "application/zip",
     ".wasm": "application/wasm",
@@ -210,7 +211,14 @@ class _StudioRequestHandler(BaseHTTPRequestHandler):
         st = self.studio_state
         with st.lock:
             result = st.bridge.load_pair(pair_id, src_bytes, tgt_bytes)
-        self._send_json(HTTPStatus.OK, result)
+        out_load = dict(result)
+        sprev = out_load.pop("sourcePreviewGlb", None)
+        tprev = out_load.pop("targetPreviewGlb", None)
+        if isinstance(sprev, (bytes, bytearray)):
+            out_load["sourcePreviewBase64"] = base64.b64encode(bytes(sprev)).decode("ascii")
+        if isinstance(tprev, (bytes, bytearray)):
+            out_load["targetPreviewBase64"] = base64.b64encode(bytes(tprev)).decode("ascii")
+        self._send_json(HTTPStatus.OK, out_load)
 
     def _handle_retarget(self) -> None:
         body = self._read_body()
@@ -250,6 +258,9 @@ class _StudioRequestHandler(BaseHTTPRequestHandler):
         raw_bytes = out.pop("outputBytes", None)
         if isinstance(raw_bytes, (bytes, bytearray)):
             out["outputBase64"] = base64.b64encode(bytes(raw_bytes)).decode("ascii")
+        prev_bytes = out.pop("outputPreviewGlb", None)
+        if isinstance(prev_bytes, (bytes, bytearray)):
+            out["outputPreviewBase64"] = base64.b64encode(bytes(prev_bytes)).decode("ascii")
         self._send_json(HTTPStatus.OK, out)
 
     def _serve_static(self, raw_path: str) -> None:
