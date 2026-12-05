@@ -84,7 +84,7 @@ To keep the main UI thread 60 FPS and support streaming stage telemetry without 
    - Emits `PAIR_LOADED` with `{ ok, pairId, sourceInspection, targetInspection, mapping, sourcePreviewBuffer?, targetPreviewBuffer? }` (transferring preview buffers zero-copy).
 3. `RETARGET`: `{ id, pairId, sourceBuffer?, targetBuffer?, config: dict, mappingOverrides?: dict[str, str] }`
    - Reuses cached `pairId` scenes while streaming real solver stage events:
-     - `STAGE`: `"scan" | "map" | "align" | "ik" | "pack"`
+     - `STAGE`: `"scan" | "map" | "align" | "ik" | "pack"` (`"map"` payload includes `{ mappedCount, targetJoints }`)
      - `RETARGET_RESULT`:
        - Success: `{ ok: true, pairId, outputBuffer, outputFormat, outputPreviewBuffer?, mapping, report, telemetry, pythonCode }`
        - Low Confidence Gate: `{ ok: false, reason: "low_confidence", code, message, mapping, report, diagnostics }`
