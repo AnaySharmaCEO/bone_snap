@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/check-release.mjs",
+    "build:preview": "ALLOW_PLACEHOLDERS=1 tsc -b && ALLOW_PLACEHOLDERS=1 vite build",
     "preview": "vite preview"
   },
   "dependencies": {
