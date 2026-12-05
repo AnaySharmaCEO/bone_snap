@@ -1,9 +1,15 @@
 import { useEffect, useRef } from "react";
-import { FeaturesStrip } from "../components/landing/FeaturesStrip";
-import { FinalCta } from "../components/landing/FinalCta";
+import { AudienceSection } from "../components/landing/AudienceSection";
+import { CompareShowcase } from "../components/landing/CompareShowcase";
+import { FaqSection } from "../components/landing/FaqSection";
+import { FeaturesOutcomes } from "../components/landing/FeaturesOutcomes";
+import { FinalCta, LandingFooter } from "../components/landing/FinalCta";
 import { HeroStage } from "../components/landing/HeroStage";
 import { HowItWorks } from "../components/landing/HowItWorks";
 import { LandingNav } from "../components/landing/LandingNav";
+import { PrivacySection } from "../components/landing/PrivacySection";
+import { ProblemOutcome } from "../components/landing/ProblemOutcome";
+import { TrustStrip } from "../components/landing/TrustStrip";
 import type { ScissorStageManager } from "../three/ScissorStageManager";
 
 interface LandingPageProps {
@@ -29,8 +35,14 @@ export function LandingPage({ stage, onNavigate, onPrefetchEngine }: LandingPage
     };
   }, [stage]);
 
+  // Idle Pyodide pre-warm only after first paint + short idle (does not block initial landing TTI)
+  useEffect(() => {
+    const id = setTimeout(() => onPrefetchEngine(), 2500);
+    return () => clearTimeout(id);
+  }, [onPrefetchEngine]);
+
   return (
-    <div className="min-h-screen bg-[#0A0C11] text-[#F4F5F7]">
+    <div className="min-h-screen bg-[#0A0C11] text-[#EDEFF4]">
       <LandingNav onNavigate={onNavigate} onPrefetchEngine={onPrefetchEngine} />
       <main>
         <HeroStage
@@ -40,10 +52,17 @@ export function LandingPage({ stage, onNavigate, onPrefetchEngine }: LandingPage
           onNavigate={onNavigate}
           onPrefetchEngine={onPrefetchEngine}
         />
-        <HowItWorks />
-        <FeaturesStrip />
+        <TrustStrip />
+        <ProblemOutcome />
+        <HowItWorks onNavigate={onNavigate} onPrefetchEngine={onPrefetchEngine} />
+        <FeaturesOutcomes />
+        <CompareShowcase />
+        <PrivacySection />
+        <AudienceSection />
+        <FaqSection />
+        <FinalCta onNavigate={onNavigate} onPrefetchEngine={onPrefetchEngine} />
       </main>
-      <FinalCta onNavigate={onNavigate} onPrefetchEngine={onPrefetchEngine} />
+      <LandingFooter onNavigate={onNavigate} onPrefetchEngine={onPrefetchEngine} />
     </div>
   );
 }

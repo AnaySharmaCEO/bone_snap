@@ -113,6 +113,7 @@ export class ScissorStageManager {
   private intersectionObs: IntersectionObserver | null = null;
   private intersectingEls = new Set<Element>();
   private docHidden = typeof document !== "undefined" ? document.hidden : false;
+  private stagePaused = false;
   private rafId = 0;
   private clock = new THREE.Clock();
   private raycaster = new THREE.Raycaster();
@@ -1288,9 +1289,20 @@ export class ScissorStageManager {
     }
   }
 
+  setStagePaused(paused: boolean): void {
+    this.stagePaused = paused;
+    if (paused) {
+      this.renderer.setScissorTest(false);
+      this.renderer.clear();
+    } else {
+      this.clock.getDelta();
+      this.ensureLoopRunning();
+    }
+  }
+
   private ensureLoopRunning(): void {
     if (this.disposed || this.rafId !== 0) return;
-    if (this.docHidden) return;
+    if (this.docHidden || this.stagePaused) return;
     if (this.intersectionObs && this.intersectingEls.size === 0 && !this.modalOpen) return;
     this.startLoop();
   }
@@ -1303,6 +1315,7 @@ export class ScissorStageManager {
       }
       if (
         this.docHidden ||
+        this.stagePaused ||
         (this.intersectionObs && this.intersectingEls.size === 0 && !this.modalOpen)
       ) {
         this.rafId = 0;

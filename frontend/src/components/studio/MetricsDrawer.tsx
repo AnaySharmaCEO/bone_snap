@@ -53,12 +53,12 @@ export function MetricsDrawer({
       />
       <aside
         aria-label="Metrics and Python Inspector"
-        className="fixed top-0 right-0 bottom-0 z-[45] flex w-full max-w-[380px] flex-col border-l border-white/[0.08] bg-[#13161F] shadow-2xl"
+        className="fixed top-0 right-0 bottom-0 z-[45] flex w-full max-w-[380px] flex-col border-l border-[#1B2030] bg-[#11141B] shadow-2xl"
       >
-        <div className="flex h-14 items-center justify-between border-b border-white/[0.08] px-4">
+        <div className="flex h-14 items-center justify-between border-b border-[#1B2030] px-4">
           <div className="flex items-center gap-2">
             <Terminal className="h-4 w-4 text-[#5EEAD4]" />
-            <h2 className="font-display text-sm font-semibold text-[#F4F5F7]">
+            <h2 className="font-display text-sm font-semibold text-[#EDEFF4]">
               Metrics &amp; Python
             </h2>
           </div>
@@ -66,7 +66,7 @@ export function MetricsDrawer({
             type="button"
             aria-label="Close Metrics and Python drawer"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#F4F5F7]"
+            className="rounded-lg p-1.5 text-[#98A2B3] hover:bg-white/[0.06] hover:text-[#EDEFF4]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -75,52 +75,52 @@ export function MetricsDrawer({
         <div className="flex-1 space-y-5 overflow-y-auto p-4">
           {/* Metrics summary */}
           <section>
-            <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-[#6B7280]">
+            <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-[#8791A3]">
               Conversion Report
             </h3>
             {report ? (
               <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-xl border border-white/[0.08] bg-[#191D29] p-3">
-                  <div className="text-[11px] text-[#9CA3AF]">Foot Slide</div>
-                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#F4F5F7]">
+                <div className="rounded-xl border border-[#232938] bg-[#0D1016] p-3">
+                  <div className="text-[11px] text-[#98A2B3]">Foot Slide</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#EDEFF4]">
                     {report.footSlideBeforeCmS.toFixed(1)} → {report.footSlideAfterCmS.toFixed(1)}{" "}
-                    <span className="text-[11px] font-normal text-[#6B7280]">cm/s</span>
+                    <span className="text-[11px] font-normal text-[#8791A3]">cm/s</span>
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] tabular-nums text-[#34D399]">
                     -{slideReduction.toFixed(0)}% slip
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-white/[0.08] bg-[#191D29] p-3">
-                  <div className="text-[11px] text-[#9CA3AF]">Match Confidence</div>
-                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#F4F5F7]">
+                <div className="rounded-xl border border-[#232938] bg-[#0D1016] p-3">
+                  <div className="text-[11px] text-[#98A2B3]">Match Confidence</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#EDEFF4]">
                     {Math.round(report.overallConfidence * 100)}%
                   </div>
-                  <div className="mt-0.5 font-mono text-[11px] tabular-nums text-[#9CA3AF]">
+                  <div className="mt-0.5 font-mono text-[11px] tabular-nums text-[#98A2B3]">
                     {report.mappedBoneCount}/{report.targetBoneCount} bones
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-white/[0.08] bg-[#191D29] p-3">
-                  <div className="text-[11px] text-[#9CA3AF]">Keyframes</div>
-                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#F4F5F7]">
+                <div className="rounded-xl border border-[#232938] bg-[#0D1016] p-3">
+                  <div className="text-[11px] text-[#98A2B3]">Keyframes</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#EDEFF4]">
                     {report.keyframeCountBefore} → {report.keyframeCountAfter}
                   </div>
-                  <div className="mt-0.5 font-mono text-[11px] text-[#9CA3AF]">RDP curve decimated</div>
+                  <div className="mt-0.5 font-mono text-[11px] text-[#98A2B3]">RDP curve decimated</div>
                 </div>
 
-                <div className="rounded-xl border border-white/[0.08] bg-[#191D29] p-3">
-                  <div className="text-[11px] text-[#9CA3AF]">Rest Alignment</div>
-                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#F4F5F7]">
+                <div className="rounded-xl border border-[#232938] bg-[#0D1016] p-3">
+                  <div className="text-[11px] text-[#98A2B3]">Rest Alignment</div>
+                  <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#EDEFF4]">
                     Δ {report.maxRestAlignmentDeg.toFixed(1)}°
                   </div>
-                  <div className="mt-0.5 font-mono text-[11px] tabular-nums text-[#9CA3AF]">
+                  <div className="mt-0.5 font-mono text-[11px] tabular-nums text-[#98A2B3]">
                     Leg ratio {report.legScaleRatio.toFixed(2)}×
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-white/[0.08] bg-[#191D29] p-3 text-xs text-[#9CA3AF]">
+              <div className="rounded-xl border border-[#232938] bg-[#0D1016] p-3 text-xs text-[#98A2B3]">
                 Run a conversion to inspect foot-slide reduction, rest pose alignment deltas, and
                 keyframe compression.
               </div>
@@ -130,17 +130,17 @@ export function MetricsDrawer({
           {/* Solver Stage Timings */}
           {telemetry && (
             <section>
-              <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-[#6B7280]">
+              <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-[#8791A3]">
                 Stage Timings
               </h3>
-              <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-[#191D29]">
+              <div className="divide-y divide-[#1B2030] rounded-xl border border-[#232938] bg-[#0D1016]">
                 {Object.entries(telemetry.stageTimingsMs).map(([stage, ms]) => (
                   <div
                     key={stage}
                     className="flex items-center justify-between px-3 py-2 text-xs"
                   >
-                    <span className="font-mono uppercase text-[#9CA3AF]">{stage}</span>
-                    <span className="font-mono tabular-nums text-[#F4F5F7]">{ms.toFixed(1)} ms</span>
+                    <span className="font-mono uppercase text-[#98A2B3]">{stage}</span>
+                    <span className="font-mono tabular-nums text-[#EDEFF4]">{ms.toFixed(1)} ms</span>
                   </div>
                 ))}
               </div>
@@ -150,42 +150,42 @@ export function MetricsDrawer({
           {/* Reproducible Python Code */}
           <section>
             <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-[11px] font-medium uppercase tracking-wider text-[#6B7280]">
+              <h3 className="text-[11px] font-medium uppercase tracking-wider text-[#8791A3]">
                 Reproducible Python CLI / API
               </h3>
               {pythonCode && (
                 <button
                   type="button"
                   onClick={copySnippet}
-                  className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-white/[0.04] px-2 py-1 text-[11px] font-medium text-[#5EEAD4] hover:border-[#5EEAD4]/40"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#2A3140] bg-[#0D1016] px-2 py-1 text-[11px] font-medium text-[#5EEAD4] hover:border-[#5EEAD4]/40"
                 >
                   {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                   {copied ? "Copied" : "Copy"}
                 </button>
               )}
             </div>
-            <pre className="max-h-56 overflow-auto rounded-xl border border-white/[0.08] bg-[#0A0C11] p-3 font-mono text-[11px] leading-relaxed text-[#9CA3AF]">
+            <pre className="max-h-56 overflow-auto rounded-xl border border-[#232938] bg-[#0A0C11] p-3 font-mono text-[11px] leading-relaxed text-[#98A2B3]">
               {pythonCode ||
                 `from bone_snap import retarget, RetargetConfig\n\nretarget("source.fbx", "target.glb", "output.glb")`}
             </pre>
           </section>
 
           {/* Runtime & Rig Diagnostics */}
-          <section className="rounded-xl border border-white/[0.08] bg-[#191D29]">
+          <section className="rounded-xl border border-[#232938] bg-[#0D1016]">
             <button
               type="button"
               onClick={() => setDiagOpen((o) => !o)}
-              className="flex w-full items-center justify-between px-3 py-2.5 text-left text-xs font-medium text-[#F4F5F7]"
+              className="flex w-full items-center justify-between px-3 py-2.5 text-left text-xs font-medium text-[#EDEFF4]"
             >
               <span>Engine &amp; Rig Diagnostics</span>
               <ChevronDown
-                className={`h-4 w-4 text-[#9CA3AF] transition-transform ${
+                className={`h-4 w-4 text-[#98A2B3] transition-transform ${
                   diagOpen ? "rotate-180" : ""
                 }`}
               />
             </button>
             {diagOpen && (
-              <div className="space-y-2 border-t border-white/[0.08] p-3 font-mono text-[11px] text-[#9CA3AF]">
+              <div className="space-y-2 border-t border-[#1B2030] p-3 font-mono text-[11px] text-[#98A2B3]">
                 <div>
                   Runtime: {runtime.detail}
                   {runtime.warmupMs ? ` (${Math.round(runtime.warmupMs)} ms)` : ""}
@@ -205,7 +205,7 @@ export function MetricsDrawer({
                   </div>
                 )}
                 {(report?.diagnostics ?? []).map((d, i) => (
-                  <div key={i} className="text-[#9CA3AF]">
+                  <div key={i} className="text-[#98A2B3]">
                     [{d.code}] {d.message}
                   </div>
                 ))}

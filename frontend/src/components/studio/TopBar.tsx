@@ -1,91 +1,106 @@
-import { GitBranch, SlidersHorizontal } from "lucide-react";
-import type { RuntimeStatus } from "../../types/boneSnap";
+import { SlidersHorizontal } from "lucide-react";
+import type { StudioStatus } from "../../hooks/conversionState";
 
 interface TopBarProps {
-  runtime: RuntimeStatus;
-  solving: boolean;
-  hasPair: boolean;
+  studioStatus: StudioStatus;
+  statusDetail: string;
+  canOpenMapper: boolean;
   attentionCount: number;
+  isConverting: boolean;
   onNavigateHome: () => void;
   onOpenMapper: () => void;
-  onSwitchDebugView: () => void;
 }
 
 export function TopBar({
-  runtime,
-  solving,
-  hasPair,
+  studioStatus,
+  statusDetail,
+  canOpenMapper,
   attentionCount,
+  isConverting,
   onNavigateHome,
   onOpenMapper,
-  onSwitchDebugView,
 }: TopBarProps) {
-  let statusDot = "bg-[#FBBF24] animate-pulse";
-  let statusLabel = "Loading Python…";
-  if (runtime.detail.toLowerCase().includes("failed")) {
-    statusDot = "bg-[#F87171]";
-    statusLabel = "Error";
-  } else if (solving) {
-    statusDot = "bg-[#5EEAD4] animate-ping";
-    statusLabel = "Converting";
-  } else if (runtime.ready) {
-    statusDot = "bg-[#34D399]";
-    statusLabel = "Ready";
+  let dotClass = "bg-[#5EEAD4]";
+  let statusText = "Ready";
+  let textClass = "text-[#EDEFF4]";
+
+  if (studioStatus === "converting") {
+    dotClass = "bg-[#5EEAD4] animate-pulse motion-reduce:animate-none";
+    statusText = "Converting";
+  } else if (studioStatus === "error") {
+    dotClass = "bg-[#FF8A8A]";
+    statusText = "Error";
+    textClass = "text-[#FF8A8A]";
+  } else if (studioStatus === "loading-engine") {
+    dotClass = "bg-[#8791A3]";
+    statusText = "Loading Python…";
+    textClass = "text-[#98A2B3]";
   }
 
   return (
-    <header className="z-20 flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#0A0C11] px-4">
+    <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#1B2030] bg-[#0D1016] px-4">
       <div className="flex items-center gap-3">
-        <a
-          href="/"
-          onClick={(e) => {
-            e.preventDefault();
-            onNavigateHome();
-          }}
-          className="flex items-center gap-2 text-[#F4F5F7]"
+        <button
+          type="button"
+          onClick={onNavigateHome}
+          className="flex items-center gap-2 rounded-lg text-left transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5EEAD4]"
+          aria-label="bone-snap home"
         >
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#5EEAD4]/35 bg-[#5EEAD4]/12 font-display text-xs font-bold text-[#5EEAD4]">
-            B
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+            className="shrink-0"
+          >
+            <line
+              x1="6"
+              y1="6"
+              x2="18"
+              y2="18"
+              stroke="#5EEAD4"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+            />
+            <circle cx="6" cy="6" r="3" fill="#FFB454" />
+            <circle cx="18" cy="18" r="3" fill="#5EEAD4" />
+          </svg>
+          <span className="font-display text-sm font-semibold tracking-tight text-[#EDEFF4]">
+            bone-snap
           </span>
-          <span className="font-display text-sm font-bold tracking-tight">bone-snap</span>
-        </a>
-        <span className="hidden rounded-full border border-white/[0.08] bg-[#13161F] px-2.5 py-0.5 text-[11px] text-[#9CA3AF] sm:inline-block">
-          Private · Local Python
+        </button>
+
+        <span className="hidden text-xs text-[#98A2B3] sm:inline-block">
+          Automatic 3D Motion Retargeter
         </span>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-2.5">
+      <div className="flex items-center gap-2.5">
+        {/* Live Status Pill */}
         <div
-          className="flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#13161F] px-2.5 py-1 text-xs"
-          title={runtime.detail}
+          className="flex items-center gap-2 rounded-full border border-[#232938] bg-[#11141B] px-3 py-1"
+          title={statusDetail}
         >
-          <span className={`h-2 w-2 rounded-full ${statusDot}`} />
-          <span className="font-mono text-[11px] text-[#9CA3AF]">{statusLabel}</span>
+          <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+          <span className={`text-xs font-medium ${textClass}`}>{statusText}</span>
         </div>
 
+        {/* Manual Bone Mapper Trigger */}
         <button
           type="button"
-          disabled={!hasPair}
+          disabled={!canOpenMapper || isConverting}
           onClick={onOpenMapper}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#13161F] px-3 py-1.5 text-xs font-medium text-[#F4F5F7] transition-colors hover:border-[#5EEAD4]/40 hover:bg-[#191D29] disabled:cursor-not-allowed disabled:opacity-45"
+          title={isConverting ? "Available when conversion finishes" : undefined}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#2A3140] bg-[#11141B] px-3 py-1.5 text-xs font-medium text-[#EDEFF4] transition-colors hover:border-[#3A4356] hover:bg-[#191D29] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5EEAD4]"
         >
-          <GitBranch className="h-3.5 w-3.5 text-[#5EEAD4]" />
+          <SlidersHorizontal className="h-3.5 w-3.5 text-[#5EEAD4]" />
           <span>Map bones</span>
-          {attentionCount > 0 && (
-            <span className="rounded-full bg-[#FBBF24]/20 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[#FBBF24]">
+          {attentionCount > 0 && canOpenMapper && (
+            <span className="rounded-full bg-[#FFB454]/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FFB454]">
               {attentionCount}
             </span>
           )}
-        </button>
-
-        <button
-          type="button"
-          onClick={onSwitchDebugView}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] px-2.5 py-1.5 text-xs text-[#9CA3AF] transition-colors hover:border-white/[0.16] hover:text-[#F4F5F7]"
-          title="Switch to engineering debug 3-viewport layout"
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Debug view</span>
         </button>
       </div>
     </header>

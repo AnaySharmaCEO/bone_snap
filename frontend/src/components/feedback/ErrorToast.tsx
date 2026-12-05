@@ -29,12 +29,12 @@ export function ErrorToast({ notices, onDismiss }: ErrorToastProps) {
           <div
             key={n.id}
             role="alert"
-            className={`pointer-events-auto flex items-start gap-3 rounded-xl border px-3.5 py-3 shadow-2xl backdrop-blur-md ${
-              isWarn
-                ? "border-[#FBBF24]/35 bg-[#191D29]/95 text-[#F4F5F7]"
-                : isInfo
-                  ? "border-[#5EEAD4]/30 bg-[#191D29]/95 text-[#F4F5F7]"
-                  : "border-[#F87171]/40 bg-[#1A1216]/95 text-[#F4F5F7]"
+            className={`pointer-events-auto flex items-start gap-3 rounded-xl border px-4 py-3.5 shadow-2xl backdrop-blur-md ${
+              isInfo
+                ? "border-[#5EEAD4]/35 bg-[#11141B]/95 text-[#EDEFF4]"
+                : isWarn
+                  ? "border-[#2A3140] bg-[#11141B]/95 text-[#EDEFF4]"
+                  : "border-[#FF8A8A]/45 bg-[#191115]/95 text-[#EDEFF4]"
             }`}
           >
             {isInfo ? (
@@ -42,18 +42,22 @@ export function ErrorToast({ notices, onDismiss }: ErrorToastProps) {
             ) : (
               <AlertTriangle
                 className={`mt-0.5 h-4 w-4 shrink-0 ${
-                  isWarn ? "text-[#FBBF24]" : "text-[#F87171]"
+                  isWarn ? "text-[#98A2B3]" : "text-[#FF8A8A]"
                 }`}
               />
             )}
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-[#F4F5F7]">{n.title}</div>
-              <p className="mt-0.5 text-xs leading-relaxed text-[#9CA3AF]">{n.message}</p>
+              <div className="text-xs font-semibold text-[#EDEFF4]">{n.title}</div>
+              <p className="mt-0.5 text-xs leading-relaxed text-[#98A2B3]">{n.message}</p>
               {n.actionLabel && n.onAction && (
                 <button
                   type="button"
                   onClick={n.onAction}
-                  className="mt-2 rounded-md border border-white/[0.14] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-[#5EEAD4] hover:border-[#5EEAD4]/40 hover:bg-[#5EEAD4]/10"
+                  className={`mt-2 text-[11px] font-medium underline underline-offset-2 ${
+                    isInfo
+                      ? "text-[#5EEAD4] hover:text-[#99F6E4]"
+                      : "text-[#FF8A8A] hover:text-[#EDEFF4]"
+                  }`}
                 >
                   {n.actionLabel}
                 </button>
@@ -63,7 +67,7 @@ export function ErrorToast({ notices, onDismiss }: ErrorToastProps) {
               type="button"
               aria-label="Dismiss notification"
               onClick={() => onDismiss(n.id)}
-              className="rounded-md p-1 text-[#6B7280] hover:bg-white/[0.06] hover:text-[#F4F5F7]"
+              className="rounded-md p-1 text-[#8791A3] hover:bg-white/[0.06] hover:text-[#EDEFF4]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
