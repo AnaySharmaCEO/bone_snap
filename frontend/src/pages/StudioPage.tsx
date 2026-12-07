@@ -20,6 +20,15 @@ export function StudioPage({ session, onNavigate }: StudioPageProps) {
   const {
     stage,
     runtime,
+    studioStatus,
+    isConverting,
+    conversionState,
+    conversionError,
+    dismissConversionError,
+    prefersReducedMotion,
+    cancelBtnRef,
+    downloadBtnRef,
+    stageContainerRef,
     sourceName,
     targetName,
     hasSource,
@@ -38,11 +47,7 @@ export function StudioPage({ session, onNavigate }: StudioPageProps) {
     handleToggleBonesAll,
     playbackSpeed,
     setPlaybackSpeed,
-    solving,
-    showCancel,
     handleCancelSolve,
-    currentStage,
-    completedStages,
     report,
     telemetry,
     pythonCode,
@@ -98,45 +103,28 @@ export function StudioPage({ session, onNavigate }: StudioPageProps) {
   const activePlayback = playbackBySlot[activePlaybackSlot];
 
   const handleTogglePlay = () => {
-    if (!stage) return;
-    const next = !activePlayback.playing;
-    if (viewMode === "compare") {
-      stage.setPlaying("source", next);
-      stage.setPlaying("result", next);
-    } else {
-      stage.setPlaying(activePlaybackSlot, next);
-    }
+    stage?.setPlaying(activePlaybackSlot, !activePlayback.playing);
   };
 
   const handleSeek = (t: number) => {
-    if (!stage) return;
-    if (viewMode === "compare") {
-      stage.seekTime("result", t);
-      const rDur = playbackBySlot.result.duration;
-      const sDur = playbackBySlot.source.duration;
-      if (rDur > 0 && sDur > 0) {
-        stage.seekTime("source", (t / rDur) * sDur);
-      }
-    } else {
-      stage.seekTime(activePlaybackSlot, t);
-    }
+    stage?.seekTime(activePlaybackSlot, t);
   };
 
   return (
-    <div className="relative flex min-h-screen flex-col bg-[#0A0C11] text-[#F4F5F7] lg:h-[100dvh] lg:overflow-hidden">
+    <div className="flex h-screen flex-col overflow-hidden bg-[#0A0C11] text-[#EDEFF4]">
       <TopBar
-        runtime={runtime}
-        solving={solving}
-        hasPair={hasSource && hasTarget}
+        studioStatus={studioStatus}
+        statusDetail={runtime.detail}
+        canOpenMapper={hasSource && hasTarget}
         attentionCount={attentionCount}
+        isConverting={isConverting}
         onNavigateHome={() => onNavigate("/")}
         onOpenMapper={() => void handleOpenMapperModal()}
-        onSwitchDebugView={() => onNavigate("/app?ui=debug")}
       />
 
-      <div className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
-        {/* Left Inspector Rail (320px fixed on desktop, pinned bottom CTAs) */}
-        <aside className="relative z-20 flex w-full shrink-0 flex-col border-b border-white/[0.08] bg-[#13161F] lg:w-[320px] lg:border-r lg:border-b-0">
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        {/* Left Inspector Rail (compact 3-step cards) */}
+        <aside className="flex w-full shrink-0 flex-col border-b border-[#1B2030] bg-[#0D1016] lg:w-[310px] lg:border-r lg:border-b-0">
           <div className="flex-1 space-y-3 overflow-y-auto p-3">
             <SourceTargetCard
               sourceName={sourceName}
@@ -147,6 +135,7 @@ export function StudioPage({ session, onNavigate }: StudioPageProps) {
               targetInspection={targetInspection}
               normalizeScaleEnabled={config.normalize_scale}
               activeClipIndex={playbackBySlot.source.activeClipIndex}
+              disabled={isConverting}
               onUploadSource={(f) => void handleUploadSource(f)}
               onUploadTarget={(f) => void handleUploadTarget(f)}
               onSelectSourceSample={(url) => void handleSelectSourceSample(url)}
@@ -160,25 +149,26 @@ export function StudioPage({ session, onNavigate }: StudioPageProps) {
               resolvedFormat={resolvedOutputExt}
               setConfig={setConfig}
               onOpenMetrics={() => setDrawerOpen(true)}
+              disabled={isConverting}
             />
           </div>
 
           <ConvertActions
             canConvert={hasSource && hasTarget}
-            solving={solving}
+            isConverting={isConverting}
             runtimeReady={runtime.ready}
             hasResult={hasResult}
             outputExt={hasResult ? resultFormat : resolvedOutputExt}
-            currentStage={currentStage}
-            completedStages={completedStages}
-            showCancel={showCancel}
+            conversionState={conversionState}
+            cancelBtnRef={cancelBtnRef}
+            downloadBtnRef={downloadBtnRef}
             onConvert={() => void executeRetarget(false)}
             onDownload={downloadResult}
             onCancel={handleCancelSolve}
           />
         </aside>
 
-        {/* Main 3D Stage (>=70% width) */}
+        {/* Main 3D Stage */}
         <div className="relative flex min-h-[460px] flex-1 lg:min-h-0">
           <StudioStage
             viewMode={viewMode}
@@ -187,6 +177,8 @@ export function StudioPage({ session, onNavigate }: StudioPageProps) {
             hasSource={hasSource}
             hasTarget={hasTarget}
             hasResult={hasResult}
+            sourceName={sourceName}
+            targetName={targetName}
             showBones={showBonesAll}
             onToggleBones={handleToggleBonesAll}
             onResetView={() => stage?.resetCamera()}
@@ -200,6 +192,15 @@ export function StudioPage({ session, onNavigate }: StudioPageProps) {
             sourcePanelRef={sourcePanelRef}
             targetPanelRef={targetPanelRef}
             resultPanelRef={resultPanelRef}
+            stageContainerRef={stageContainerRef}
+            isConverting={isConverting}
+            conversionState={conversionState}
+            conversionError={conversionError}
+            prefersReducedMotion={prefersReducedMotion}
+            footLockIk={config.ik_foot_lock}
+            onRetryConvert={() => void executeRetarget(false)}
+            onOpenMapper={() => void handleOpenMapperModal()}
+            onDismissError={dismissConversionError}
           />
         </div>
       </div>

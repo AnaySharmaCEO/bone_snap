@@ -237,10 +237,10 @@ export function BoneMapperModal({
                 <GitBranch className="h-4 w-4" />
               </div>
               <div>
-                <h2 className="font-display text-sm font-semibold text-[#F4F5F7]">
-                  Map Bones
+                <h2 className="font-display text-sm font-semibold text-[#EDEFF4]">
+                  3D Bone Mapper
                 </h2>
-                <p className="text-[11px] text-[#9CA3AF]">
+                <p className="text-[11px] text-[#98A2B3]">
                   <span className="text-[#6AA8FF]">Target (Blue)</span> ↔{" "}
                   <span className="text-[#FFB454]">Source (Amber)</span> · Click any 3D joint or
                   pick a top candidate
@@ -249,14 +249,14 @@ export function BoneMapperModal({
             </div>
 
             <div className="flex items-center gap-2.5">
-              <span className="hidden rounded-full border border-white/[0.1] bg-[#191D29] px-2.5 py-1 font-mono text-[11px] tabular-nums text-[#F4F5F7] sm:inline-block">
+              <span className="hidden rounded-full border border-[#232938] bg-[#11141B] px-2.5 py-1 font-mono text-[11px] tabular-nums text-[#EDEFF4] sm:inline-block">
                 {mappedCount}/{effectiveEntries.length} mapped · {confPct}% conf
               </span>
               <button
                 type="button"
                 aria-label="Close bone mapper"
                 onClick={onClose}
-                className="rounded-lg border border-white/[0.1] bg-[#191D29] p-1.5 text-[#9CA3AF] hover:text-[#F4F5F7]"
+                className="rounded-lg border border-[#232938] bg-[#11141B] p-1.5 text-[#98A2B3] hover:text-[#EDEFF4]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -269,13 +269,13 @@ export function BoneMapperModal({
             <aside className="flex w-full shrink-0 flex-col border-b border-white/[0.08] bg-[#13161F]/95 md:w-80 md:border-r md:border-b-0">
               <div className="space-y-2 border-b border-white/[0.08] p-3">
                 <div className="relative">
-                  <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-[#6B7280]" />
+                  <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-[#8791A3]" />
                   <input
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder="Filter bones or slots…"
-                    className="w-full rounded-lg border border-white/[0.1] bg-[#191D29] py-1.5 pr-3 pl-8 text-xs text-[#F4F5F7] placeholder:text-[#6B7280]"
+                    className="w-full rounded-lg border border-[#232938] bg-[#11141B] py-1.5 pr-3 pl-8 text-xs text-[#EDEFF4] placeholder:text-[#8791A3]"
                   />
                 </div>
                 <div className="flex gap-1.5 text-[11px]">
@@ -284,8 +284,8 @@ export function BoneMapperModal({
                     onClick={() => setFilterMode("all")}
                     className={`flex-1 rounded-md px-2 py-1 font-medium ${
                       filterMode === "all"
-                        ? "bg-white/[0.1] text-[#F4F5F7]"
-                        : "text-[#9CA3AF] hover:bg-white/[0.04]"
+                        ? "bg-white/[0.1] text-[#EDEFF4]"
+                        : "text-[#98A2B3] hover:bg-white/[0.04]"
                     }`}
                   >
                     All ({effectiveEntries.length})
@@ -296,7 +296,7 @@ export function BoneMapperModal({
                     className={`flex-1 rounded-md px-2 py-1 font-medium ${
                       filterMode === "attention"
                         ? "bg-[#FBBF24]/15 text-[#FBBF24]"
-                        : "text-[#9CA3AF] hover:bg-white/[0.04]"
+                        : "text-[#98A2B3] hover:bg-white/[0.04]"
                     }`}
                   >
                     Needs review ({attentionCount})
@@ -310,7 +310,7 @@ export function BoneMapperModal({
                   const pct = Math.round(entry.confidence * 100);
                   const dotCls =
                     entry.sourceNodeIndex === null
-                      ? "bg-[#F87171]"
+                      ? "bg-[#FF8A8A]"
                       : entry.confidence < 0.72
                         ? "bg-[#FBBF24]"
                         : "bg-[#34D399]";
@@ -326,15 +326,15 @@ export function BoneMapperModal({
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <span className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} />
-                          <span className="truncate text-xs font-medium text-[#F4F5F7]">
+                          <span className="truncate text-xs font-medium text-[#EDEFF4]">
                             {entry.targetName}
                           </span>
                         </div>
-                        <div className="mt-0.5 truncate pl-3.5 font-mono text-[11px] text-[#9CA3AF]">
+                        <div className="mt-0.5 truncate pl-3.5 font-mono text-[11px] text-[#98A2B3]">
                           → {entry.sourceName ?? "Unmapped"}
                         </div>
                       </div>
-                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-[#6B7280]">
+                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-[#8791A3]">
                         {pct}%
                       </span>
                     </button>
@@ -353,7 +353,7 @@ export function BoneMapperModal({
                       <button
                         type="button"
                         onClick={() => onChangeOverride(selectedEntry.targetName, null)}
-                        className="text-[10px] font-medium text-[#F87171] hover:underline"
+                        className="text-[10px] font-medium text-[#FF8A8A] hover:underline"
                       >
                         Clear
                       </button>
@@ -371,12 +371,12 @@ export function BoneMapperModal({
                           }
                           className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
                             active
-                              ? "border-[#5EEAD4]/60 bg-[#5EEAD4]/12 text-[#F4F5F7]"
-                              : "border-white/[0.08] bg-[#13161F] text-[#9CA3AF] hover:border-white/[0.16] hover:text-[#F4F5F7]"
+                              ? "border-[#5EEAD4]/60 bg-[#5EEAD4]/12 text-[#EDEFF4]"
+                              : "border-[#232938] bg-[#11141B] text-[#98A2B3] hover:border-[#2A3140] hover:text-[#EDEFF4]"
                           }`}
                         >
                           <span className="truncate font-mono text-[#FFB454]">{c.sourceName}</span>
-                          <span className="ml-2 shrink-0 font-mono tabular-nums text-[#9CA3AF]">
+                          <span className="ml-2 shrink-0 font-mono tabular-nums text-[#98A2B3]">
                             {Math.round(c.score * 100)}%
                           </span>
                         </button>
@@ -393,12 +393,12 @@ export function BoneMapperModal({
 
               {/* Viewport Top Toolbar */}
               <div className="pointer-events-none absolute top-3 right-3 left-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-[#13161F]/85 px-2.5 py-1 text-[11px] backdrop-blur-md">
+                <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-[#232938] bg-[#11141B]/85 px-2.5 py-1 text-[11px] backdrop-blur-md">
                   <span className="inline-block h-2 w-2 rounded-full bg-[#6AA8FF]" />
-                  <span className="text-[#9CA3AF]">Target</span>
-                  <span className="mx-1 text-[#6B7280]">|</span>
+                  <span className="text-[#98A2B3]">Target</span>
+                  <span className="mx-1 text-[#8791A3]">|</span>
                   <span className="inline-block h-2 w-2 rounded-full bg-[#FFB454]" />
-                  <span className="text-[#9CA3AF]">Source</span>
+                  <span className="text-[#98A2B3]">Source</span>
                 </div>
 
                 <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
@@ -458,17 +458,17 @@ export function BoneMapperModal({
           </div>
 
           {/* Footer Action Bar */}
-          <div className="flex h-14 shrink-0 items-center justify-between border-t border-white/[0.08] bg-[#13161F]/95 px-4 backdrop-blur-md">
-            <div className="flex items-center gap-2 text-xs text-[#9CA3AF]">
+          <div className="flex h-14 shrink-0 items-center justify-between border-t border-[#1B2030] bg-[#11141B]/95 px-4 backdrop-blur-md">
+            <div className="flex items-center gap-2 text-xs text-[#98A2B3]">
               <span>
                 Overrides active:{" "}
-                <strong className="font-mono tabular-nums text-[#F4F5F7]">{overrideCount}</strong>
+                <strong className="font-mono tabular-nums text-[#EDEFF4]">{overrideCount}</strong>
               </span>
               {overrideCount > 0 && (
                 <button
                   type="button"
                   onClick={handleClearOverrides}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[#9CA3AF] hover:bg-white/[0.06] hover:text-[#F4F5F7]"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[#98A2B3] hover:bg-white/[0.06] hover:text-[#EDEFF4]"
                 >
                   <RotateCcw className="h-3 w-3" />
                   Reset overrides
@@ -480,7 +480,7 @@ export function BoneMapperModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-white/[0.12] px-3.5 py-1.5 text-xs font-medium text-[#9CA3AF] hover:text-[#F4F5F7]"
+                className="rounded-lg border border-[#2A3140] px-3.5 py-1.5 text-xs font-medium text-[#98A2B3] hover:text-[#EDEFF4]"
               >
                 Cancel
               </button>
@@ -490,7 +490,7 @@ export function BoneMapperModal({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#5EEAD4] px-4 py-1.5 text-xs font-semibold text-[#0A0C11] hover:bg-[#99F6E4]"
               >
                 <Check className="h-3.5 w-3.5" />
-                Apply Mapping &amp; Convert
+                Apply mapping
               </button>
             </div>
           </div>

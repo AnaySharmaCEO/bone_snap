@@ -1,4 +1,4 @@
-import { AlertTriangle, GitBranch, X } from "lucide-react";
+import { AlertTriangle, X } from "lucide-react";
 import type { MappingPlan } from "../../types/boneSnap";
 
 interface LowConfidencePromptProps {
@@ -29,42 +29,41 @@ export function LowConfidencePrompt({
       aria-modal="true"
       aria-labelledby="low-conf-title"
     >
-      <div className="w-full max-w-md rounded-2xl border border-[#FBBF24]/35 bg-[#191D29] p-5 shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl border border-[#2A3140] bg-[#11141B] p-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FBBF24]/15 text-[#FBBF24]">
-              <AlertTriangle className="h-5 w-5" />
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#FF8A8A]/30 bg-[#FF8A8A]/10 text-[#FF8A8A]">
+              <AlertTriangle className="h-4.5 w-4.5" />
             </div>
             <div>
               <h2
                 id="low-conf-title"
-                className="font-display text-base font-semibold text-[#F4F5F7]"
+                className="font-display text-base font-semibold text-[#EDEFF4]"
               >
-                Low Automatic Bone Match ({pct}%)
+                We couldn&apos;t safely match this rig
               </h2>
-              <p className="text-xs text-[#9CA3AF]">
-                Strict safety threshold paused conversion
+              <p className="mt-0.5 font-mono text-[11px] text-[#8791A3]">
+                Automatic confidence: {pct}%
               </p>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Close low confidence prompt"
+            aria-label="Close prompt"
             onClick={onDismiss}
-            className="rounded-lg p-1.5 text-[#6B7280] hover:bg-white/[0.06] hover:text-[#F4F5F7]"
+            className="rounded-lg p-1.5 text-[#8791A3] hover:bg-white/[0.06] hover:text-[#EDEFF4]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <p className="mt-3.5 text-sm leading-relaxed text-[#9CA3AF]">
-          Only <span className="font-mono font-semibold tabular-nums text-[#FBBF24]">{pct}%</span>{" "}
-          of bones could be matched automatically. You can review the correspondence in 3D or
-          continue best-effort.
+        <p className="mt-3.5 text-sm leading-relaxed text-[#98A2B3]">
+          This skeleton looks unusual or uses unfamiliar joint names, so automatic matching is
+          unsure about several bones. Map them by hand or preview a best-effort result.
         </p>
 
         {reasons.length > 0 && (
-          <ul className="mt-3 space-y-1 rounded-lg border border-white/[0.08] bg-[#13161F] px-3 py-2 text-xs text-[#9CA3AF]">
+          <ul className="mt-3 space-y-1 rounded-lg border border-[#1B2030] bg-[#0D1016] px-3 py-2 text-xs text-[#98A2B3]">
             {reasons.slice(0, 3).map((r, i) => (
               <li key={i} className="truncate" title={r}>
                 • {r}
@@ -73,21 +72,20 @@ export function LowConfidencePrompt({
           </ul>
         )}
 
-        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onContinueAnyway}
-            className="rounded-lg border border-white/[0.12] bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-[#F4F5F7] hover:bg-white/[0.08]"
-          >
-            Continue Anyway
-          </button>
+        <div className="mt-5 flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={onMapManually}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#5EEAD4] px-4 py-2 text-xs font-semibold text-[#0A0C11] hover:bg-[#99F6E4]"
+            className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-[#5EEAD4] px-4 py-2 text-xs font-semibold text-[#04201C] hover:bg-[#7DF3E0]"
           >
-            <GitBranch className="h-3.5 w-3.5" />
-            Map Bones Manually
+            Open 3D Bone Mapper
+          </button>
+          <button
+            type="button"
+            onClick={onContinueAnyway}
+            className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-[#2A3140] bg-transparent px-4 py-2 text-xs font-medium text-[#EDEFF4] hover:border-[#4A5368]"
+          >
+            Preview best-effort
           </button>
         </div>
       </div>

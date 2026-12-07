@@ -1,8 +1,8 @@
 # bone-snap
 
-Pure-CS Python library, CLI, and WASM-powered 3D web studio for automatic skeletal animation retargeting across **`.glb` (glTF 2.0)** and **`.fbx` (Binary 7.1–7.7 & ASCII)** characters.
+Automatic 3D skeletal motion retargeting library, CLI, and WASM-powered web studio for **`.glb` (glTF 2.0)** and **`.fbx` (Binary 7.1–7.7 & ASCII)** characters.
 
-- **Status:** V1.2 (Unified `.glb` / `.fbx` Cross-Format Pipeline, Scale Normalization, & Production Web Studio)
+- **Status:** V1.21 (Landing v2, Studio V1.21 Overhaul & Converting State, Production Release Gate)
 - **Live Preview / Local CLI Studio:** `bone-snap studio` (or browser-only static SPA via Pyodide WASM + NumPy)
 - **Specifications:**
   - [Math, glTF 2.0 & FBX Specification](docs/MATH_AND_SPEC.md)
@@ -15,8 +15,8 @@ Pure-CS Python library, CLI, and WASM-powered 3D web studio for automatic skelet
 - **Axis- & Pose-Agnostic Solver:** Auto-detects `$+Y$/$+Z$` vs `$Z$-up`/`$-Z$` facing rigs, aligns T-pose/A-pose rest limbs, redistributes `$N \to M$` spine chains, splits swing/twist across forearm roll bones, and preserves secondary bones (hair, capes, props).
 - **Foot-Contact 2-Bone IK & Scale Normalization (`SCALE-A`):** Detects stance feet proportionally to leg length, anchors planted feet analytically with Law-of-Cosines 2-bone IK, compresses curves with error-bounded SLERP RDP, and automatically normalizes abnormal rigs (`<0.5m` or `>3.0m`, such as `150m` unscaled exports) toward `1.75m` (configurable).
 - **Two Web Studio Modes:**
-  - **Production Studio (`/`, `/app`, `/app?demo=1`):** Viewport-first dark workspace, single WebGL scissor canvas (`Result`, `Compare` with linked camera orbit, `Source`, `Target`), interactive 3D Bone Mapper modal, and slide-over `Metrics & Python` inspector.
-  - **Debug UI (`?ui=debug`):** Simultaneous 3-column engineering workstation with per-panel skeleton/triad helpers and 5-stage telemetry theater.
+  - **Production Studio (`/`, `/app`, `/app?demo=1`):** Outcome-focused Landing v2 (`/`), viewport-first dark Studio (`/app`) with single WebGL scissor canvas (`Result`, `Compare` with linked camera orbit, `Source`, `Target`), locked 3-step Converting overlay + inline error recovery, interactive 3D Bone Mapper modal, and slide-over `Metrics & Python` inspector.
+  - **Debug UI (Dev-only `?ui=debug`):** Gated behind `import.meta.env.DEV` for local engineering inspection with 3 simultaneous viewports and 5-stage telemetry.
 
 ## Quick Start
 
@@ -55,7 +55,10 @@ print(result.report.summary())
 # Run all 40 unit, validator, Three.js FBXLoader, and integration tests
 python -m unittest discover -s tests -v
 
-# Build Vite frontend + verify wheel & ui_dist sync
+# Build Vite frontend (+ V1.21 release gate check) & run frontend DOM/state tests
 npm --prefix frontend run build
+node --test frontend/tests/v121_converting_ui.test.mjs
+
+# Verify Python WASM wheel & sync UI into src/bone_snap/ui_dist
 python tools/build_wheel.py --verify --sync-ui
 ```

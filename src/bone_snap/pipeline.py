@@ -126,6 +126,7 @@ def run_retarget_pipeline(
         {
             "confidence": round(float(plan.overall_confidence), 4),
             "mappedCount": len(correspondence_links),
+            "targetJoints": len(tgt_skel.joints),
             "links": correspondence_links,
         },
     )

@@ -2,6 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ToastNotice } from "../components/feedback/ErrorToast";
 import { EngineClient } from "../engine/engineClient";
 import {
+  CONVERT_MIN_DISPLAY_MS,
+  computeRemainingFloorMs,
+  deriveStudioStatus,
+  mapConversionErrorState,
+  mapSolverStageToProgress,
+  type ConversionErrorState,
+  type ConversionProgressState,
+  type StudioStatus,
+} from "./conversionState";
+import {
   DEFAULT_PREBAKED_RESULT_URL,
   HERO_SENTINEL_RESULT_URL,
   SOURCE_SAMPLES,
@@ -51,8 +61,21 @@ export function useStudioSession(options: {
   const { route, uiMode, isDemoParam } = options;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const downloadBtnRef = useRef<HTMLButtonElement | null>(null);
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const solveSeqRef = useRef(0);
+  const cancelledSeqRef = useRef<number | null>(null);
   const [stage, setStage] = useState<ScissorStageManager | null>(null);
   const engine = useMemo(() => new EngineClient({ lazy: true }), []);
+
+  const prefersReducedMotion = useMemo(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    []
+  );
 
   const [runtime, setRuntime] = useState<RuntimeStatus>({
     backend: "pyodide",
@@ -99,6 +122,8 @@ export function useStudioSession(options: {
 
   const [solving, setSolving] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
+  const [conversionState, setConversionState] = useState<ConversionProgressState | null>(null);
+  const [conversionError, setConversionError] = useState<ConversionErrorState | null>(null);
   const [currentStage, setCurrentStage] = useState<SolverStageId | null>(null);
   const [completedStages, setCompletedStages] = useState<Set<SolverStageId>>(new Set());
   const [stagePayloads, setStagePayloads] = useState<
@@ -218,14 +243,9 @@ export function useStudioSession(options: {
     }
   }, [stage, route, uiMode, viewMode]);
 
-  // >5s Cancel button timer during active conversion
+  // Cancel is immediately available while converting
   useEffect(() => {
-    if (!solving) {
-      setShowCancel(false);
-      return;
-    }
-    const t = setTimeout(() => setShowCancel(true), 5000);
-    return () => clearTimeout(t);
+    setShowCancel(solving);
   }, [solving]);
 
   const mapEngineErrorToast = useCallback(
@@ -267,9 +287,9 @@ export function useStudioSession(options: {
         ]);
         if (cancelled) return;
         await Promise.all([
-          stage.loadHeroGLB("source", srcBuf, { autoPlay: true }),
+          stage.loadHeroGLB("source", srcBuf, { autoPlay: !prefersReducedMotion }),
           stage.loadHeroGLB("target", tgtBuf, { autoPlay: false }),
-          stage.loadHeroGLB("result", resBuf, { autoPlay: true }),
+          stage.loadHeroGLB("result", resBuf, { autoPlay: !prefersReducedMotion }),
         ]);
       } catch {
         // Non-blocking on Hero
@@ -278,7 +298,7 @@ export function useStudioSession(options: {
     return () => {
       cancelled = true;
     };
-  }, [route, stage]);
+  }, [route, stage, prefersReducedMotion]);
 
   const ensurePairLoadedInEngine = useCallback(
     async (pid: string, srcBuf: ArrayBuffer, tgtBuf: ArrayBuffer) => {
@@ -436,6 +456,8 @@ export function useStudioSession(options: {
 
   const applyNewPairBuffers = useCallback(
     async (nextSrc: ArrayBuffer | null, nextTgt: ArrayBuffer | null) => {
+      setConversionError(null);
+      stage?.setStagePaused(false);
       if (nextSrc) {
         sourceBufRef.current = nextSrc;
         setHasSource(true);
@@ -491,6 +513,8 @@ export function useStudioSession(options: {
     async (file: File) => {
       const buf = await validateAndReadRigFile(file);
       if (!buf) return;
+      setConversionError(null);
+      stage?.setStagePaused(false);
       setSourceName(file.name);
       sourceBufRef.current = buf;
       sourcePreviewBufRef.current = null;
@@ -525,6 +549,8 @@ export function useStudioSession(options: {
     async (file: File) => {
       const buf = await validateAndReadRigFile(file);
       if (!buf) return;
+      setConversionError(null);
+      stage?.setStagePaused(false);
       setTargetName(file.name);
       targetBufRef.current = buf;
       targetPreviewBufRef.current = null;
@@ -617,14 +643,27 @@ export function useStudioSession(options: {
       const activeOverrides = customOverrides ?? mappingOverrides;
       const activeConfig = customConfig ?? config;
 
+      const seq = ++solveSeqRef.current;
+      const startedAt = Date.now();
+
       setSolving(true);
+      setShowCancel(true);
+      setDrawerOpen(false);
       setLowConfGate(null);
+      setConversionError(null);
+      setConversionState({ step: "scanning" });
       setCurrentStage("scan");
       setCompletedStages(new Set());
       setStagePayloads({});
+      stage?.setStagePaused(true);
+
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => cancelBtnRef.current?.focus());
+      }
 
       try {
         await ensurePairLoadedInEngine(pairId, srcBuf, tgtBuf);
+        if (cancelledSeqRef.current === seq) return;
 
         const res = await engine.retargetPair(
           pairId,
@@ -639,8 +678,12 @@ export function useStudioSession(options: {
             mappingOverrides:
               Object.keys(activeOverrides).length > 0 ? activeOverrides : null,
             onStage: (st, payload) => {
+              if (cancelledSeqRef.current === seq) return;
               setCurrentStage(st);
               setStagePayloads((prev) => ({ ...prev, [st]: payload }));
+              setConversionState(
+                mapSolverStageToProgress(st, payload, targetInspection?.jointCount ?? null)
+              );
               setCompletedStages((prev) => {
                 const next = new Set(prev);
                 const order: SolverStageId[] = ["scan", "map", "align", "ik", "pack"];
@@ -651,6 +694,18 @@ export function useStudioSession(options: {
             },
           }
         );
+
+        if (cancelledSeqRef.current === seq) return;
+
+        const remaining = computeRemainingFloorMs(
+          startedAt,
+          Date.now(),
+          CONVERT_MIN_DISPLAY_MS
+        );
+        if (remaining > 0) {
+          await new Promise((r) => setTimeout(r, remaining));
+        }
+        if (cancelledSeqRef.current === seq) return;
 
         if (res.ok) {
           resultBufRef.current = res.outputBuffer;
@@ -673,9 +728,10 @@ export function useStudioSession(options: {
               ? res.outputPreviewBuffer
               : res.outputBuffer;
 
+          stage?.setStagePaused(false);
           if (stage) {
             await stage.loadHeroGLB("result", previewBuf.slice(0), {
-              autoPlay: true,
+              autoPlay: !prefersReducedMotion,
               clipIndex: 0,
               normalizeDisplay: !keepOriginalVisualScale,
             });
@@ -683,7 +739,11 @@ export function useStudioSession(options: {
           if (uiMode === "production") {
             setViewMode("result");
           }
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => downloadBtnRef.current?.focus());
+          }
         } else if (res.reason === "low_confidence" && "mapping" in res) {
+          stage?.setStagePaused(false);
           setMappingPlan(res.mapping);
           setLowConfGate({
             confidence: res.mapping.overallConfidence,
@@ -691,11 +751,40 @@ export function useStudioSession(options: {
             plan: res.mapping,
           });
         } else if (res.code !== "CANCELLED") {
+          setConversionError(
+            mapConversionErrorState(
+              res.code,
+              res.message,
+              Boolean(sourceBufRef.current && targetBufRef.current)
+            )
+          );
           mapEngineErrorToast(res.code, res.message);
         }
+      } catch (err) {
+        if (cancelledSeqRef.current === seq) return;
+        const remaining = computeRemainingFloorMs(
+          startedAt,
+          Date.now(),
+          CONVERT_MIN_DISPLAY_MS
+        );
+        if (remaining > 0) {
+          await new Promise((r) => setTimeout(r, remaining));
+        }
+        if (cancelledSeqRef.current === seq) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setConversionError(
+          mapConversionErrorState(
+            "RUNTIME_ERROR",
+            msg,
+            Boolean(sourceBufRef.current && targetBufRef.current)
+          )
+        );
       } finally {
-        setSolving(false);
-        setShowCancel(false);
+        if (cancelledSeqRef.current !== seq) {
+          setSolving(false);
+          setShowCancel(false);
+          setConversionState(null);
+        }
       }
     },
     [
@@ -705,7 +794,11 @@ export function useStudioSession(options: {
       pairId,
       engine,
       playbackBySlot.source.activeClipIndex,
+      targetInspection?.jointCount,
+      sourceName,
+      targetName,
       stage,
+      prefersReducedMotion,
       keepOriginalVisualScale,
       uiMode,
       mapEngineErrorToast,
@@ -713,17 +806,49 @@ export function useStudioSession(options: {
   );
 
   const handleCancelSolve = useCallback(() => {
+    cancelledSeqRef.current = solveSeqRef.current;
     engine.cancelRetarget();
     pairLoadedIdRef.current = null;
     setSolving(false);
     setShowCancel(false);
-  }, [engine]);
+    setConversionState(null);
+    setConversionError(null);
+    stage?.setStagePaused(false);
+    pushNotice({
+      severity: "info",
+      title: "Conversion cancelled",
+      message: "Conversion cancelled.",
+    });
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => stageContainerRef.current?.focus());
+    }
+  }, [engine, stage, pushNotice]);
+
+  const dismissConversionError = useCallback(() => {
+    setConversionError(null);
+    stage?.setStagePaused(false);
+  }, [stage]);
+
+  const studioStatus: StudioStatus = useMemo(
+    () =>
+      deriveStudioStatus({
+        solving,
+        runtimeReady: runtime.ready,
+        runtimeDetail: runtime.detail,
+        hasConversionError: conversionError !== null,
+        hasResult,
+        hasPair: hasSource && hasTarget,
+      }),
+    [solving, runtime.ready, runtime.detail, conversionError, hasResult, hasSource, hasTarget]
+  );
 
   const handleOpenMapperModal = useCallback(async () => {
     const sBuf = sourceBufRef.current;
     const tBuf = targetBufRef.current;
     if (!sBuf || !tBuf || !stage) return;
 
+    setConversionError(null);
+    stage.setStagePaused(false);
     const loaded = await ensurePairLoadedInEngine(pairId, sBuf, tBuf);
     const sRender =
       (loaded?.ok && loaded.sourcePreviewBuffer ? loaded.sourcePreviewBuffer : null) ??
@@ -851,9 +976,18 @@ export function useStudioSession(options: {
 
   return {
     canvasRef,
+    cancelBtnRef,
+    downloadBtnRef,
+    stageContainerRef,
+    prefersReducedMotion,
     stage,
     runtime,
     prefetchRuntime,
+    studioStatus,
+    isConverting: solving,
+    conversionState,
+    conversionError,
+    dismissConversionError,
     pairId,
     sourceName,
     targetName,

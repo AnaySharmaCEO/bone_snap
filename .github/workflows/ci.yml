@@ -52,6 +52,7 @@ jobs:
         run: |
           npm --prefix frontend ci
           npm --prefix frontend run build
+          node frontend/scripts/check-release.mjs
       - name: Verify Cloudflare Pages size limits & bundled ui_dist parity
         run: |
           python -c "
